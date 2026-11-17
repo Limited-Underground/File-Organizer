@@ -29,6 +29,8 @@ public sealed class PaneState
     public string Location => history[currentIndex];
     public bool CanGoBack => currentIndex > 0;
     public bool CanGoForward => currentIndex + 1 < history.Count;
+    public string? PreviousLocation => CanGoBack ? history[currentIndex - 1] : null;
+    public string? NextLocation => CanGoForward ? history[currentIndex + 1] : null;
     public PaneSort Sort { get; set; } = new(PaneSortColumn.Name, Descending: false);
     public IReadOnlyList<string> Selection { get; private set; } = [];
 
@@ -66,7 +68,7 @@ public sealed class PaneState
         return true;
     }
 
-    private static string NormalizeLocation(string location)
+    public static string NormalizeLocation(string location)
     {
         ArgumentNullException.ThrowIfNull(location);
         if (!Path.IsPathFullyQualified(location))
