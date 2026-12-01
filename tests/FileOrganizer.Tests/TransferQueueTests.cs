@@ -390,6 +390,7 @@ public sealed class TransferQueueTests
         private long ticks;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => Interlocked.Read(ref ticks);
+        public override DateTimeOffset GetUtcNow() => new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(Interlocked.Read(ref ticks));
         public void Advance(TimeSpan by) => Interlocked.Add(ref ticks, by.Ticks);
     }
 
