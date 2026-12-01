@@ -26,9 +26,9 @@ internal static class OperationJournalSchema
     internal static void Ensure(SqliteConnection connection, string dataDirectory, CancellationToken token)
     {
         var version = Convert.ToInt32(InventorySchema.Scalar(connection, null, "PRAGMA user_version;"), CultureInfo.InvariantCulture);
-        if (version is < 1 or > 6) throw new StoreInitializationException("store.invalid_schema");
+        if (version < 1 || version > SqliteApplicationStore.CurrentSchemaVersion) throw new StoreInitializationException("store.invalid_schema");
         SqliteApplicationStore.ValidateMigration(connection, null, version);
-        if (version == 6) return;
+        if (version >= 6) return;
         InventoryComparisonSchema.Ensure(connection, dataDirectory, token);
         token.ThrowIfCancellationRequested();
         var directory = Path.Combine(dataDirectory, "backups");

@@ -135,7 +135,11 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
 
             // A partial created between intent and result has no durable identity proof. Preserve it
             // for review. A fully written owned partial is re-flushed before recording its result.
-            if (observed != expected && !(knownAfter && boundary == OperationBoundary.WriteAndFlush))
+            // An owned partial whose write was paused or interrupted (same recorded identity, not
+            // longer than the source) goes back to the adapter, which verifies its prefix before
+            // continuing or rewrites it from the start.
+            if (observed != expected && !(knownAfter && boundary == OperationBoundary.WriteAndFlush) &&
+                !(boundary == OperationBoundary.WriteAndFlush && IsOwnedPartialInProgress(expected, observed)))
                 return await BlockAsync(boundary, observed).ConfigureAwait(false);
 
             token.ThrowIfCancellationRequested();
@@ -185,6 +189,11 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
             _ => false
         };
     }
+
+    private static bool IsOwnedPartialInProgress(OperationSnapshot expected, OperationSnapshot observed) =>
+        expected.Partial is { } owned && observed.Partial is { } current &&
+        string.Equals(current.Identity, owned.Identity, StringComparison.Ordinal) &&
+        current.Length <= expected.Source!.Length && observed == expected with { Partial = current };
 
     private static bool IsBlocked(OperationJournalEntry entry, int sequence, OperationBoundary boundary, bool isLast)
     {
