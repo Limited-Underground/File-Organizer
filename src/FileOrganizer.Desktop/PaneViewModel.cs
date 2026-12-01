@@ -48,6 +48,9 @@ internal sealed class PaneViewModel(PaneState state, Func<string, CancellationTo
         return LoadAsync(location, () => state.NavigateTo(location));
     }
 
+    /// <summary>Reads the current location again; history stays as it is and selection keeps names that still exist.</summary>
+    public Task RefreshAsync() => LoadAsync(Location, static () => false);
+
     public Task BackAsync() => LoadAsync(state.PreviousLocation, state.GoBack);
     public Task ForwardAsync() => LoadAsync(state.NextLocation, state.GoForward);
 

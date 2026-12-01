@@ -5,6 +5,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -42,6 +43,7 @@ internal sealed class FilesView : Grid, IDisposable
         private readonly Button back = new() { Content = "Back" };
         private readonly Button forward = new() { Content = "Forward" };
         private readonly Button up = new() { Content = "Up" };
+        private readonly Button refresh = new() { Content = "Refresh" };
         private readonly Button cancel = new() { Content = "Cancel" };
         private readonly Button open = new() { Content = "Open folder" };
         private readonly ComboBox sort = new() { ItemsSource = new[] { "Name", "Size", "Modified" } };
@@ -71,7 +73,7 @@ internal sealed class FilesView : Grid, IDisposable
             Grid.SetColumn(go, 1);
 
             var navigation = new WrapPanel();
-            foreach (var button in new[] { back, forward, up, cancel })
+            foreach (var button in new[] { back, forward, up, refresh, cancel })
             {
                 button.Margin = new Thickness(0, 0, 6, 4);
                 navigation.Children.Add(button);
@@ -85,6 +87,12 @@ internal sealed class FilesView : Grid, IDisposable
                 listingTools.Children.Add(control);
             }
 
+            ToolTip.SetTip(back, PaneKeys.BackHint);
+            ToolTip.SetTip(forward, PaneKeys.ForwardHint);
+            ToolTip.SetTip(up, PaneKeys.ParentHint);
+            ToolTip.SetTip(refresh, PaneKeys.RefreshHint);
+            ToolTip.SetTip(cancel, PaneKeys.CancelHint);
+            ToolTip.SetTip(address, PaneKeys.AddressHint);
             AutomationProperties.SetName(address, $"{side} pane folder path");
             AutomationProperties.SetName(go, $"{side} pane go to path");
             AutomationProperties.SetName(open, $"{side} pane open selected folder");
@@ -108,18 +116,21 @@ internal sealed class FilesView : Grid, IDisposable
             {
                 if (disposed || args.Key != Key.Enter || !go.IsEnabled) return;
                 args.Handled = true;
-                await model.NavigateAsync(address.Text ?? string.Empty);
+                await KeepFocusAsync(() => model.NavigateAsync(address.Text ?? string.Empty));
             };
             back.Click += async (_, _) => { if (!disposed) await model.BackAsync(); };
             forward.Click += async (_, _) => { if (!disposed) await model.ForwardAsync(); };
             up.Click += async (_, _) => { if (!disposed) await model.ParentAsync(); };
+            refresh.Click += async (_, _) => { if (!disposed) await model.RefreshAsync(); };
             cancel.Click += (_, _) => { if (!disposed) model.Cancel(); };
+            // Tunnel so Alt+arrow shortcuts work while the path box or the list has focus.
+            AddHandler(KeyDownEvent, OnShortcut, RoutingStrategies.Tunnel);
             open.Click += async (_, _) => { if (!disposed) await model.OpenSelectedFolderAsync(); };
             rows.KeyDown += async (_, args) =>
             {
                 if (disposed || args.Key != Key.Enter || !open.IsEnabled) return;
                 args.Handled = true;
-                await model.OpenSelectedFolderAsync();
+                await KeepFocusAsync(model.OpenSelectedFolderAsync);
             };
             rows.SelectionChanged += (_, _) =>
             {
@@ -150,6 +161,46 @@ internal sealed class FilesView : Grid, IDisposable
             };
             ToolTip.SetTip(details, details.Text);
             return new StackPanel { Spacing = 2, Children = { name, details } };
+        }
+
+        private async void OnShortcut(object? sender, KeyEventArgs args)
+        {
+            if (disposed || args.Handled) return;
+            var command = PaneKeys.Map(args.Key, args.KeyModifiers, args.Source is TextBox);
+            var available = command switch
+            {
+                PaneCommand.Back => back.IsEnabled,
+                PaneCommand.Forward => forward.IsEnabled,
+                PaneCommand.Parent => up.IsEnabled,
+                PaneCommand.Refresh => refresh.IsEnabled,
+                PaneCommand.Cancel => cancel.IsEnabled,
+                PaneCommand.FocusAddress => address.IsEnabled,
+                _ => false,
+            };
+            if (!available) return;
+            args.Handled = true;
+            switch (command)
+            {
+                case PaneCommand.Back: await KeepFocusAsync(model.BackAsync); break;
+                case PaneCommand.Forward: await KeepFocusAsync(model.ForwardAsync); break;
+                case PaneCommand.Parent: await KeepFocusAsync(model.ParentAsync); break;
+                case PaneCommand.Refresh: await KeepFocusAsync(model.RefreshAsync); break;
+                case PaneCommand.Cancel: model.Cancel(); break;
+                case PaneCommand.FocusAddress:
+                    address.Focus();
+                    address.SelectAll();
+                    break;
+            }
+        }
+
+        // Controls are disabled while a folder loads, which drops keyboard focus. Put it back
+        // on the same control afterwards so keyboard users stay in this pane.
+        private async Task KeepFocusAsync(Func<Task> action)
+        {
+            var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Control;
+            await action();
+            if (!disposed && focused is not null && focused.IsEnabled && focused.IsEffectivelyVisible)
+                focused.Focus();
         }
 
         private void ApplySort()
@@ -199,6 +250,7 @@ internal sealed class FilesView : Grid, IDisposable
                 back.IsEnabled = !model.IsLoading && model.CanGoBack;
                 forward.IsEnabled = !model.IsLoading && model.CanGoForward;
                 up.IsEnabled = !model.IsLoading && model.CanGoToParent;
+                refresh.IsEnabled = !model.IsLoading;
                 cancel.IsEnabled = model.IsLoading;
                 open.IsEnabled = !model.IsLoading && model.CanOpenFolder;
                 sort.IsEnabled = direction.IsEnabled = rows.IsEnabled = model.HasListing && !model.IsLoading;

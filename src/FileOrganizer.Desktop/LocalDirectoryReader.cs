@@ -11,9 +11,12 @@ internal static class LocalDirectoryReader
     private const int MaxEntries = 10_000;
 
     public static Task<IReadOnlyList<PaneEntry>> ReadAsync(string location, CancellationToken cancellationToken) =>
-        Task.Run<IReadOnlyList<PaneEntry>>(() => Read(location, cancellationToken), cancellationToken);
+        ReadAsync(location, MaxEntries, cancellationToken);
 
-    private static IReadOnlyList<PaneEntry> Read(string location, CancellationToken cancellationToken)
+    internal static Task<IReadOnlyList<PaneEntry>> ReadAsync(string location, int maxEntries, CancellationToken cancellationToken) =>
+        Task.Run<IReadOnlyList<PaneEntry>>(() => Read(location, maxEntries, cancellationToken), cancellationToken);
+
+    private static IReadOnlyList<PaneEntry> Read(string location, int maxEntries, CancellationToken cancellationToken)
     {
         var root = Path.GetPathRoot(location);
         if (!Path.IsPathFullyQualified(location) || root is null)
@@ -47,8 +50,8 @@ internal static class LocalDirectoryReader
         foreach (var entry in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (rows.Count == MaxEntries)
-                throw new PaneBrowseException("This folder has more than 10,000 entries. Choose a smaller folder.");
+            if (rows.Count == maxEntries)
+                throw new PaneBrowseException($"This folder has more than {maxEntries:N0} entries. Choose a smaller folder.");
 
             rows.Add(entry);
         }
