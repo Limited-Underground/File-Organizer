@@ -19,6 +19,10 @@ internal sealed class MainWindow : Window
     private readonly TextBlock pageTitle = new() { Text = "Overview", FontSize = 26, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock pageBody = new() { Text = "Your file-management workspace begins here.", TextWrapping = TextWrapping.Wrap };
     private readonly ContentControl inventoryHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly ContentControl filesHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly PaneViewModel leftPane;
+    private readonly PaneViewModel rightPane;
+    private readonly FilesView filesView;
     private readonly Border statusPanel;
     private InventoryView? inventoryView;
     private DesktopRuntime? runtime;
@@ -33,6 +37,12 @@ internal sealed class MainWindow : Window
     {
         this.lifetime = lifetime;
         this.options = options;
+        var initialLocation = options.DataRoot ?? AppContext.BaseDirectory;
+        var panes = new DualPaneState(initialLocation, initialLocation);
+        leftPane = new PaneViewModel(panes.Left, LocalDirectoryReader.ReadAsync);
+        rightPane = new PaneViewModel(panes.Right, LocalDirectoryReader.ReadAsync);
+        filesView = new FilesView(leftPane, rightPane);
+        filesHost.Content = filesView;
         Title = "File Organizer by Limited Underground";
         Width = 1080; Height = 680; MinWidth = 960; MinHeight = 560;
         Background = new SolidColorBrush(Color.Parse("#111827"));
@@ -41,6 +51,7 @@ internal sealed class MainWindow : Window
         navigation.Children.Add(new TextBlock { Text = "FILE ORGANIZER", FontWeight = FontWeight.Bold, FontSize = 16 });
         navigation.Children.Add(new TextBlock { Text = "by Limited Underground", Foreground = Brushes.LightGray, FontSize = 12, Margin = new Thickness(0, 0, 0, 28) });
         AddNavigation(navigation, "Overview", "Your file-management workspace begins here. This development shell initializes local storage and safely manages its background lifecycle.");
+        AddNavigation(navigation, "Files", "Browse local folders.");
         AddNavigation(navigation, "Inventory", "Read saved indexed results.");
         AddNavigation(navigation, "Transfers", "The transfer engine is a later V1 task. This shell cannot copy, move or delete files.");
         AddNavigation(navigation, "Settings", "Application data is stored per user. Background services stop when this window closes. No network service or automatic startup is installed.");
@@ -52,9 +63,10 @@ internal sealed class MainWindow : Window
         statusPanel = new Border { Background = new SolidColorBrush(Color.Parse("#1F2937")), Padding = new Thickness(20), CornerRadius = new CornerRadius(8), Child = status };
         main.Children.Add(statusPanel); Grid.SetRow(statusPanel, 3);
         main.Children.Add(inventoryHost); Grid.SetRow(inventoryHost, 4);
+        main.Children.Add(filesHost); Grid.SetRow(filesHost, 4);
         var footer = new TextBlock { Text = "Local first · Apache 2.0 · Read-only indexed results", Foreground = Brushes.LightGray, FontSize = 12, TextWrapping = TextWrapping.Wrap };
         main.Children.Add(footer); Grid.SetRow(footer, 5);
-        var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("260,*") };
+        var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("220,*") };
         layout.Children.Add(sidebar); Grid.SetColumn(main, 1); layout.Children.Add(main);
         Content = layout;
         Opened += (_, _) => startup = StartServicesAsync();
@@ -70,9 +82,16 @@ internal sealed class MainWindow : Window
             pageTitle.Text = title;
             pageBody.Text = body;
             var inventory = title == "Inventory";
+            var files = title == "Files";
             inventoryHost.IsVisible = inventory;
-            pageBody.IsVisible = !inventory;
-            statusPanel.IsVisible = !inventory;
+            filesHost.IsVisible = files;
+            if (!files)
+            {
+                leftPane.Cancel();
+                rightPane.Cancel();
+            }
+            pageBody.IsVisible = !inventory && !files;
+            statusPanel.IsVisible = !inventory && !files;
             if (!inventory)
             {
                 if (runtime?.Inventory.IsLoading == true) runtime.Inventory.Cancel();
@@ -121,6 +140,12 @@ internal sealed class MainWindow : Window
         Close();
     }
 
+    private async Task StopRuntimeAsync()
+    {
+        try { await startup; }
+        finally { if (runtime is not null) await runtime.DisposeAsync(); }
+    }
+
     private async void OnClosing(object? sender, WindowClosingEventArgs args)
     {
         if (allowClose) return;
@@ -128,12 +153,15 @@ internal sealed class MainWindow : Window
         if (shutdownStarted) return;
         shutdownStarted = true;
         inventoryView?.Dispose();
+        filesView.Dispose();
+        var stopPanes = Task.WhenAll(leftPane.StopAsync(), rightPane.StopAsync());
         closing.Cancel();
-        status.Text = "Stopping background services…";
+        inventoryHost.IsVisible = filesHost.IsVisible = pageBody.IsVisible = false;
+        statusPanel.IsVisible = true;
+        status.Text = "Closing Files and stopping background services…";
         try
         {
-            await startup;
-            if (runtime is not null) await runtime.DisposeAsync();
+            await Task.WhenAll(stopPanes, StopRuntimeAsync());
             if (options.SmokeTest && paths is not null)
             {
                 var result = new { success = !failed, schemaVersion = storeState?.SchemaVersion, startupCount = storeState?.StartupCount, workerCompleted = runtime?.Worker.Completion.IsCompletedSuccessfully ?? false, cleanShutdown = true };
