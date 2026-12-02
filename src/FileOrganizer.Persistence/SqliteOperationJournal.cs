@@ -149,7 +149,7 @@ public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJ
 
     private static void ValidateSchema(SqliteConnection connection, SqliteTransaction? transaction, int version)
     {
-        if (version > 6) throw new StoreInitializationException("store.newer_schema");
+        if (version > SqliteApplicationStore.CurrentSchemaVersion) throw new StoreInitializationException("store.newer_schema");
         if (version < 1) throw new StoreInitializationException("store.invalid_schema");
         SqliteApplicationStore.ValidateMigration(connection, transaction, version);
     }

@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/FileOrganizer.Application/FileOrganizer.Application.csproj" />
     <Project Path="src/FileOrganizer.Desktop/FileOrganizer.Desktop.csproj" />
+    <Project Path="src/FileOrganizer.Engines/FileOrganizer.Engines.csproj" />
     <Project Path="src/FileOrganizer.Persistence/FileOrganizer.Persistence.csproj" />
   </Folder>
   <Folder Name="/tests/">

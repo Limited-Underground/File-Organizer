@@ -15,5 +15,6 @@
     <ProjectReference Include="../../src/FileOrganizer.Application/FileOrganizer.Application.csproj" />
     <ProjectReference Include="../../src/FileOrganizer.Persistence/FileOrganizer.Persistence.csproj" />
     <ProjectReference Include="../../src/FileOrganizer.Desktop/FileOrganizer.Desktop.csproj" />
+    <ProjectReference Include="../../src/FileOrganizer.Engines/FileOrganizer.Engines.csproj" />
   </ItemGroup>
 </Project>

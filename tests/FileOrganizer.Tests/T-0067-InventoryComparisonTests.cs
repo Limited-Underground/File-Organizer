@@ -139,7 +139,7 @@ public sealed class T0067InventoryComparisonTests
         Assert.Equal("inventory.comparison_uncommitted",(await Assert.ThrowsAsync<InventoryIndexException>(()=>new SqliteInventoryStore(paths).CompareAsync(request))).Code);
     }
     [Theory]
-    [InlineData(4)] [InlineData(7)]
+    [InlineData(4)] [InlineData(8)]
     public async Task UnsupportedSchemaIsRefusedWithoutMutation(int version)
     {
         var pair=await Seed(Truth(Entry("old","a")),Truth(Entry("new","a")));Sql(pair.Paths,"PRAGMA user_version="+version+";");
