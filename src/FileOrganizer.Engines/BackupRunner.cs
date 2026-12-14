@@ -14,7 +14,8 @@ namespace FileOrganizer.Engines;
 /// <item>A copy counts as unchanged only when its length and SHA-256 match the source.</item>
 /// <item>A changed file either replaces the copy, with the older copy kept in retention, or is
 /// reported and left alone (add-only). A file deleted on the source stays at the destination.</item>
-/// <item>Links and junctions are not followed. Key and secret files are skipped by name and never opened.</item>
+/// <item>Links and junctions are not followed. Backup jobs skip files whose names match the built-in
+/// or job-specific patterns. Other files may contain sensitive data.</item>
 /// <item>Each run writes Runs\&lt;run&gt;-&lt;job&gt;-summary.txt and -files.tsv at the destination.</item>
 /// </list>
 /// </summary>
@@ -175,7 +176,7 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
             .AppendLine(CultureInfo.InvariantCulture, $"Run {summary.RunId}, {summary.StartedUtc:u} to {summary.FinishedUtc:u}")
             .AppendLine(CultureInfo.InvariantCulture, $"New {summary.New}, replaced {summary.Replaced} (older copies kept), unchanged {summary.Unchanged}, differs {summary.Differs}, failed {summary.Failed}")
             .AppendLine(CultureInfo.InvariantCulture, $"Bytes copied and checked by SHA-256: {summary.BytesCopied}")
-            .AppendLine(CultureInfo.InvariantCulture, $"Skipped: {summary.SkippedKeys} key files, {summary.SkippedSecrets} secret files, {summary.SkippedLinks} links, {summary.SkippedExcluded} excluded")
+            .AppendLine(CultureInfo.InvariantCulture, $"Skipped: {summary.SkippedKeys} key filename matches, {summary.SkippedSecrets} secret filename matches, {summary.SkippedLinks} links, {summary.SkippedExcluded} excluded")
             .AppendLine(CultureInfo.InvariantCulture, $"Exit code {summary.ExitCode}");
         foreach (var problem in summary.Problems) text.AppendLine("PROBLEM: " + problem);
         foreach (var result in results.Where(r => r.Status is BackupFileStatus.Differs or BackupFileStatus.Failed))

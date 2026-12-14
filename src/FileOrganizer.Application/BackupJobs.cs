@@ -27,12 +27,20 @@ public sealed record BackupJob(
     IReadOnlyList<string>? ExcludeFilePatterns = null,
     BackupSchedule? Schedule = null)
 {
-    /// <summary>Signing keys and certificate stores. Never read or copied by any job.</summary>
+    /// <summary>Common identity and key store names excluded before opening file contents.</summary>
     public static IReadOnlyList<string> KeyFilePatterns { get; } =
-        ["*.key.pem", "*.p12", "*.jks", "*.pfx", "*.dpapi", "*.keystore", "*.snk"];
+    [
+        "*.pem", "*.key", "*.ppk", "*.p12", "*.jks", "*.pfx", "*.dpapi", "*.keystore", "*.snk",
+        "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"
+    ];
 
-    /// <summary>Secret settings files. Never read or copied by any job.</summary>
-    public static IReadOnlyList<string> SecretFilePatterns { get; } = [".dev.vars", ".env", ".env.*"];
+    /// <summary>Common settings and credential names. Review each source for other sensitive files.</summary>
+    public static IReadOnlyList<string> SecretFilePatterns { get; } =
+    [
+        ".dev.vars", ".env", ".env.*", ".git-credentials", ".netrc", ".npmrc", ".pypirc",
+        "credentials", "credentials.json", "secrets.json", "application_default_credentials.json",
+        "client_secret_*.json", "service-account*.json"
+    ];
 
     /// <summary>Folder under the destination that holds each run's summary and file list.</summary>
     public const string RunsFolder = "Runs";
