@@ -125,6 +125,54 @@ public sealed class BackupDestinationTests
         Assert.Empty(Directory.GetFileSystemEntries(outside));
     }
 
+    [Theory]
+    [InlineData(FileShare.ReadWrite | FileShare.Delete)]
+    [InlineData(FileShare.None)]
+    public async Task BusyDestinationIsReportedWithoutStartingAReplacement(FileShare sharing)
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var source = t.Source("report.bin", 64);
+        var docs = Directory.CreateDirectory(t.Dest("Docs"));
+        var destination = Path.Combine(docs.FullName, "report.bin");
+        File.Copy(source, destination);
+        var runner = new BackupRunner(t.Queue);
+
+        using (File.Open(destination, FileMode.Open, FileAccess.Write, sharing))
+        {
+            var result = await runner.RunAsync(Job(t));
+
+            Assert.Equal(1, result.ExitCode);
+            Assert.Equal(1, result.Failed);
+            Assert.Equal(0, result.Unchanged);
+            Assert.Empty(t.Queue.Items);
+            Assert.Contains($"{destination} (destination busy)", ReadSummary(t));
+        }
+
+        var retry = await runner.RunAsync(Job(t));
+        Assert.Equal(0, retry.ExitCode);
+        Assert.Equal(1, retry.Unchanged);
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(destination));
+    }
+
+    [Fact]
+    public async Task FolderAtDestinationNameIsReportedAsAFolderConflict()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        t.Source("report.bin", 64);
+        var folder = Directory.CreateDirectory(Path.Combine(t.Dest("Docs"), "report.bin"));
+
+        var result = await new BackupRunner(t.Queue).RunAsync(Job(t));
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(1, result.Failed);
+        Assert.Empty(t.Queue.Items);
+        Assert.Contains($"{folder.FullName} (A folder uses this name at the destination.)", ReadSummary(t));
+        Assert.Empty(folder.GetFileSystemInfos());
+    }
+
+    private static string ReadSummary(TransferQueueTests.Harness t) =>
+        File.ReadAllText(Assert.Single(Directory.GetFiles(t.Dest(BackupJob.RunsFolder), "*-summary.txt")));
+
     private static BackupJob Job(TransferQueueTests.Harness t) =>
         new("Nightly", [new("Docs", t.SourceRoot)], t.DestinationRoot);
 

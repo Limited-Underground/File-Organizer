@@ -183,10 +183,19 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         try
         {
             parents.Pin(destination, Path.GetDirectoryName(path)!);
-            // Keep the file read-shared only across both metadata and content checks.
+            // A directory opened as a file would otherwise be reported as access denied.
+            var kind = File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint);
+            if (kind == FileAttributes.Directory)
+                throw new DestinationException("A folder uses this name at the destination.");
+
+            // Sharing writes or deletes would allow the file to change during comparison.
             return NativeFile.OpenForComparison(path);
         }
         catch (FileNotFoundException) { return null; }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) // Sharing or lock violation
+        {
+            throw new DestinationException("destination busy", ex);
+        }
     }
 
     private void WriteRecords(string destination, string name, BackupRunSummary summary, List<BackupFileResult> results)
@@ -241,8 +250,11 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
+    private sealed class DestinationException(string message, Exception? inner = null) : IOException(message, inner);
+
     private static string Short(Exception ex) => ex switch
     {
+        DestinationException => ex.Message,
         UnauthorizedAccessException => "access denied",
         ArgumentException => "invalid transfer path",
         FileNotFoundException or DirectoryNotFoundException => "not found",
