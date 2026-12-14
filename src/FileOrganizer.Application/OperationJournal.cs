@@ -10,9 +10,17 @@ public sealed record OperationFile(string Identity, long Length, string Sha256)
 {
     // The source's directory entry is checked before retention. A retained file has a different parent.
     public SourceVersion? Version { get; init; }
+
+    // Only moves retire a source. Copies still require its identity, length and digest.
+    public OperationFile ForMode(OperationMode mode) =>
+        mode == OperationMode.Copy && Version is not null ? this with { Version = null } : this;
 }
 public sealed record OperationSnapshot(OperationFile? Source, OperationFile? Partial,
-    OperationFile? Destination, OperationFile? RetainedSource, OperationFile? DisplacedDestination = null);
+    OperationFile? Destination, OperationFile? RetainedSource, OperationFile? DisplacedDestination = null)
+{
+    public OperationSnapshot ForMode(OperationMode mode) =>
+        mode == OperationMode.Copy && Source?.Version is not null ? this with { Source = Source.ForMode(mode) } : this;
+}
 public sealed record ReplacementPlan(Guid SlotId, string RetentionKey, OperationFile Original);
 public sealed record OperationPlan(string SourceKey, string DestinationKey, OperationMode Mode, OperationFile ExpectedSource,
     ReplacementPlan? Replacement = null);
@@ -128,7 +136,7 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
             else
             {
                 var current = await ObserveAsync(id, plan, token).ConfigureAwait(false);
-                if (current != expected)
+                if (current != expected.ForMode(plan.Mode))
                     return await BlockAsync(boundary, current).ConfigureAwait(false);
                 await AppendAsync(OperationRecordKind.Intent, boundary, expected).ConfigureAwait(false);
             }
@@ -140,15 +148,17 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
                     return OperationOutcome.NeedsAttention;
                 if (result.Sequence != sequence - 1 || result.Kind != OperationRecordKind.Result ||
                     result.Boundary != boundary || result.Plan is not null ||
-                    !ValidResult(boundary, expected, result.Observation))
+                    !ValidResult(boundary, expected, result.Observation, plan.Mode))
                     throw InvalidJournal();
 
                 expected = result.Observation!;
                 continue;
             }
 
+            // Keep persisted intents exact on replay. Older Copy records also carried source versions.
+            expected = expected.ForMode(plan.Mode);
             var observed = await ObserveAsync(id, plan, token).ConfigureAwait(false);
-            var knownAfter = boundary != OperationBoundary.CreatePartial && ValidResult(boundary, expected, observed);
+            var knownAfter = boundary != OperationBoundary.CreatePartial && ValidResult(boundary, expected, observed, plan.Mode);
             if (knownAfter && boundary is OperationBoundary.Promote or OperationBoundary.RetainSource)
             {
                 await AppendAsync(OperationRecordKind.Result, boundary, observed).ConfigureAwait(false);
@@ -177,7 +187,7 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
                 return await BlockAsync(boundary, changed).ConfigureAwait(false);
             }
             var verified = await ObserveAsync(id, plan, token).ConfigureAwait(false);
-            if (applied != verified || !ValidResult(boundary, expected, verified))
+            if (applied.ForMode(plan.Mode) != verified || !ValidResult(boundary, expected, verified, plan.Mode))
                 return await BlockAsync(boundary, verified).ConfigureAwait(false);
 
             await AppendAsync(OperationRecordKind.Result, boundary, verified).ConfigureAwait(false);
@@ -193,19 +203,22 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
         var observed = await files.ObserveAsync(id, plan, token).ConfigureAwait(false);
         if (!ValidObservation(observed))
             throw new IOException("Operation file observation is invalid.");
-        return observed;
+        return observed.ForMode(plan.Mode);
     }
 
-    private static bool ValidResult(OperationBoundary boundary, OperationSnapshot before, OperationSnapshot? after)
+    private static bool ValidResult(OperationBoundary boundary, OperationSnapshot before, OperationSnapshot? after,
+        OperationMode mode)
     {
         if (!ValidObservation(after)) return false;
+        before = before.ForMode(mode);
+        after = after!.ForMode(mode);
         // The recorded version describes the source in its original parent. The retained
         // object must still have that same file ID, length and digest after the rename.
         if (boundary == OperationBoundary.RetainSource && before.Source is { } source)
             before = before with { Source = source with { Version = null } };
         return boundary switch
         {
-            OperationBoundary.CreatePartial => after!.Partial is { Length: 0, Sha256: EmptyHash } created &&
+            OperationBoundary.CreatePartial => after.Partial is { Length: 0, Sha256: EmptyHash } created &&
                 created.Identity != before.Source!.Identity && after == before with { Partial = created },
             OperationBoundary.WriteAndFlush => before.Partial is { } partial && after == before with
             {

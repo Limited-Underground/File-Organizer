@@ -19,10 +19,45 @@ public sealed record TransferItem(Guid Id, int Ordinal, TransferRequest Request,
 {
     public const string SourceChangedKey = "transfer.source_changed_during_move";
 
-    /// <summary>English fallback for plain-text reports. Keep any appended recovery path intact.</summary>
-    public string? DisplayDetail() => Detail?.StartsWith(SourceChangedKey, StringComparison.Ordinal) == true
-        ? "source changed during the move" + Detail[SourceChangedKey.Length..]
-        : Detail;
+    /// <summary>English fallback for reports. Recovery can append a location to another detail.</summary>
+    public string? DisplayDetail()
+    {
+        if (Detail is null) return null;
+        var location = Detail.IndexOf(" transfer.original_at:", StringComparison.Ordinal);
+        if (location < 0) location = Detail.IndexOf(" transfer.original_retained:", StringComparison.Ordinal);
+        return location < 0 ? DisplayPart(Detail)
+            : DisplayPart(Detail[..location]) + ". " + DisplayPart(Detail[(location + 1)..]);
+    }
+
+    private static string DisplayPart(string detail)
+    {
+        // Split only the key. A path can contain spaces and a drive letter.
+        var separator = detail.IndexOf(':');
+        var key = separator < 0 ? detail : detail[..separator];
+        var message = key switch
+        {
+            SourceChangedKey => "source changed during the move",
+            "transfer.original_missing" => "Original file missing",
+            "transfer.original_at" => "Original file is at",
+            "transfer.original_retained" => "Original file retained at",
+            "transfer.recovery_required" => "Recovery required",
+            "transfer.cancelled_partial_kept" => "Cancelled, partial file kept at",
+            "transfer.cancelled" => "Cancelled",
+            "transfer.paused" => "Paused",
+            "transfer.destination_exists" => "Destination already exists",
+            "transfer.needs_attention" => "Needs attention",
+            "transfer.no_space" => "Not enough free space",
+            "transfer.access_denied" => "Access denied",
+            "transfer.source_missing" => "Source missing",
+            "transfer.locked" => "File is locked",
+            "transfer.locked_retrying" => "File is locked, retrying",
+            "transfer.io_error" => "File I/O error",
+            "transfer.invalid" => "Invalid transfer",
+            _ => null
+        };
+        if (message is null) return detail;
+        return separator < 0 ? message : message + " " + detail[(separator + 1)..];
+    }
 }
 
 public sealed record TransferProgress(Guid ItemId, long TotalBytes, long TransferredBytes, long VerifiedBytes,
@@ -371,7 +406,8 @@ public sealed class TransferQueue
             var replacement = replace
                 ? await files.PlanReplacementAsync(item.Id, destination, token).ConfigureAwait(false)
                 : null;
-            var plan = new OperationPlan(item.Request.SourceKey, destination, item.Request.Mode, source, replacement);
+            var plan = new OperationPlan(item.Request.SourceKey, destination, item.Request.Mode,
+                source.ForMode(item.Request.Mode), replacement);
             item = await SaveAsync(item with
             {
                 State = TransferState.Running, OperationId = Guid.NewGuid(), Plan = plan, FinalDestinationKey = destination,
@@ -461,7 +497,8 @@ public sealed class TransferQueue
             var intent = history.FirstOrDefault(r => r is { Kind: OperationRecordKind.Intent, Boundary: OperationBoundary.Promote });
             if (intent is null) return item; // No displacement was authorized.
             if (history[0].Plan != plan || intent.Observation?.Destination != replacement.Original ||
-                intent.Observation.Partial is not { } partial || intent.Observation.Source != plan.ExpectedSource)
+                intent.Observation.Partial is not { } partial ||
+                intent.Observation.Source?.ForMode(plan.Mode) != plan.ExpectedSource.ForMode(plan.Mode))
                 throw new InvalidOperationException("Replacement evidence does not match the queue.");
 
             // A committed promotion is final. Never undo it because of a later source retirement issue.

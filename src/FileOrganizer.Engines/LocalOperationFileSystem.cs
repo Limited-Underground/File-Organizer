@@ -130,7 +130,9 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
     {
         token.ThrowIfCancellationRequested();
         var paths = Locate(id, plan);
-        if (Observe(id, paths, token) != observedBefore || observedBefore.Source != plan.ExpectedSource)
+        observedBefore = observedBefore.ForMode(plan.Mode);
+        if (Observe(id, paths, token).ForMode(plan.Mode) != observedBefore ||
+            observedBefore.Source != plan.ExpectedSource.ForMode(plan.Mode))
             throw new OperationConflictException();
         var source = plan.ExpectedSource;
         if (boundary != OperationBoundary.RetainSource && (observedBefore.Destination != plan.Replacement?.Original ||
@@ -161,7 +163,7 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
                 if (paths.Displaced is { } displaced)
                 {
                     CreateRetentionFolder(Path.GetDirectoryName(displaced)!);
-                    if (Observe(id, Locate(id, plan), token) != observedBefore)
+                    if (Observe(id, Locate(id, plan), token).ForMode(plan.Mode) != observedBefore)
                         throw new OperationConflictException();
                     Rename(paths.Destination, displaced);
                     Fault?.Invoke("after-displace", id);
