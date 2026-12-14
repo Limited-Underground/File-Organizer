@@ -48,6 +48,9 @@ public interface ITransferFileSystem : IOperationFileSystem
     /// <summary>Reads the source fully: identity, length and SHA-256 for the operation plan.</summary>
     Task<OperationFile> DescribeSourceAsync(string sourceKey, CancellationToken token);
 
+    /// <summary>Validate a destination against the same roots and folder rules as a transfer.</summary>
+    string ResolveDestination(string destinationKey);
+
     /// <summary>True when any file, folder or link already uses the destination name.</summary>
     Task<bool> DestinationTakenAsync(string destinationKey, CancellationToken token);
 
@@ -112,6 +115,8 @@ public sealed class TransferQueue
     public event Action<TransferProgress>? ProgressChanged;
 
     public bool IsPaused { get; private set; }
+
+    public string ResolveDestination(string destinationKey) => files.ResolveDestination(destinationKey);
 
     public IReadOnlyList<TransferItem> Items
     {

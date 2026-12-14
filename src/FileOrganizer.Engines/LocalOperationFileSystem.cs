@@ -58,6 +58,8 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
     public Task<OperationFile> DescribeSourceAsync(string sourceKey, CancellationToken token) =>
         Task.Run(() => Read(scope.Resolve(sourceKey), null, token, source: true) ?? throw new FileNotFoundException("The source file is missing."), token);
 
+    public string ResolveDestination(string destinationKey) => scope.Resolve(destinationKey);
+
     public Task<bool> DestinationTakenAsync(string destinationKey, CancellationToken token) =>
         Task.Run(() => Taken(scope.Resolve(destinationKey)), token);
 

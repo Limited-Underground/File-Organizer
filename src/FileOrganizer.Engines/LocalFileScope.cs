@@ -90,7 +90,7 @@ public sealed class LocalFileScope
         return Path.TrimEndingDirectorySeparator(path);
     }
 
-    private static string NormalizePath(string value)
+    internal static string NormalizePath(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Transfers run on Windows.");
