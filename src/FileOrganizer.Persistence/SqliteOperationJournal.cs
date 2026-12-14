@@ -176,6 +176,12 @@ public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJ
             if (!Enum.IsDefined(plan.Mode) || !ValidText(plan.SourceKey) || !ValidText(plan.DestinationKey))
                 throw new InvalidOperationException("Malformed operation plan.");
             ValidateFile(plan.ExpectedSource);
+            if (plan.Replacement is { } replacement)
+            {
+                if (replacement.SlotId == Guid.Empty || !ValidText(replacement.RetentionKey))
+                    throw new InvalidOperationException("Malformed replacement plan.");
+                ValidateFile(replacement.Original);
+            }
         }
         if (entry.Observation is { } observation)
         {
@@ -183,6 +189,7 @@ public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJ
             if (observation.Partial is { } partial) ValidateFile(partial);
             if (observation.Destination is { } destination) ValidateFile(destination);
             if (observation.RetainedSource is { } retained) ValidateFile(retained);
+            if (observation.DisplacedDestination is { } displaced) ValidateFile(displaced);
         }
     }
 
