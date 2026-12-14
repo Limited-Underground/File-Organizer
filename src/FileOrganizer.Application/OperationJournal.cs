@@ -5,7 +5,12 @@ public enum OperationBoundary { CreatePartial, WriteAndFlush, Promote, RetainSou
 public enum OperationRecordKind { Plan, Intent, Result, Blocked }
 public enum OperationOutcome { Completed, NeedsAttention }
 
-public sealed record OperationFile(string Identity, long Length, string Sha256);
+public sealed record SourceVersion(string ParentIdentity, long LastWriteUtcTicks);
+public sealed record OperationFile(string Identity, long Length, string Sha256)
+{
+    // The source's directory entry is checked before retention. A retained file has a different parent.
+    public SourceVersion? Version { get; init; }
+}
 public sealed record OperationSnapshot(OperationFile? Source, OperationFile? Partial,
     OperationFile? Destination, OperationFile? RetainedSource, OperationFile? DisplacedDestination = null);
 public sealed record ReplacementPlan(Guid SlotId, string RetentionKey, OperationFile Original);
@@ -65,6 +70,17 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
         await Coordinator.WaitAsync(token).ConfigureAwait(false);
         try { return await RunExclusiveAsync(id, plan, token).ConfigureAwait(false); }
         finally { Coordinator.Release(); }
+    }
+
+    // Use the durable observation, including when a restart replays a blocked attempt.
+    internal async Task<string> AttentionDetailAsync(Guid id, OperationPlan plan, CancellationToken token)
+    {
+        if (plan.Mode == OperationMode.Move &&
+            (await journal.ReadAsync(id, token).ConfigureAwait(false)).LastOrDefault() is
+                { Kind: OperationRecordKind.Blocked, Observation: { } observed } &&
+            observed.Source != plan.ExpectedSource && observed.RetainedSource is null)
+            return TransferItem.SourceChangedKey;
+        return "transfer.needs_attention";
     }
 
     private async Task<OperationOutcome> RunExclusiveAsync(Guid id, OperationPlan plan, CancellationToken token)
@@ -183,6 +199,10 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
     private static bool ValidResult(OperationBoundary boundary, OperationSnapshot before, OperationSnapshot? after)
     {
         if (!ValidObservation(after)) return false;
+        // The recorded version describes the source in its original parent. The retained
+        // object must still have that same file ID, length and digest after the rename.
+        if (boundary == OperationBoundary.RetainSource && before.Source is { } source)
+            before = before with { Source = source with { Version = null } };
         return boundary switch
         {
             OperationBoundary.CreatePartial => after!.Partial is { Length: 0, Sha256: EmptyHash } created &&
@@ -217,7 +237,9 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
     private static bool ValidKey(string? value) => value is { Length: > 0 and <= 1024 } &&
         !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl);
     private static bool ValidFile(OperationFile? file) => file is { Length: >= 0, Sha256.Length: 64 } &&
-        ValidKey(file.Identity) && file.Sha256.All(char.IsAsciiHexDigitUpper);
+        ValidKey(file.Identity) && file.Sha256.All(char.IsAsciiHexDigitUpper) &&
+        (file.Version is null || (ValidKey(file.Version.ParentIdentity) &&
+            file.Version.LastWriteUtcTicks >= 0 && file.Version.LastWriteUtcTicks <= DateTime.MaxValue.Ticks));
     private static bool ValidObservation(OperationSnapshot? snapshot) => snapshot is not null &&
         (snapshot.Source is null || ValidFile(snapshot.Source)) &&
         (snapshot.Partial is null || ValidFile(snapshot.Partial)) &&

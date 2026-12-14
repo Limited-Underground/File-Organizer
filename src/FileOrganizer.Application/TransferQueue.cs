@@ -15,7 +15,15 @@ public sealed record TransferRequest(string SourceKey, string DestinationKey, Op
 public sealed record TransferItem(Guid Id, int Ordinal, TransferRequest Request, TransferState State,
     Guid? OperationId = null, OperationPlan? Plan = null, string? FinalDestinationKey = null,
     string? Detail = null, int Attempts = 0, long TransferredBytes = 0, long VerifiedBytes = 0,
-    bool RecoveryPending = false);
+    bool RecoveryPending = false)
+{
+    public const string SourceChangedKey = "transfer.source_changed_during_move";
+
+    /// <summary>English fallback for plain-text reports. Keep any appended recovery path intact.</summary>
+    public string? DisplayDetail() => Detail?.StartsWith(SourceChangedKey, StringComparison.Ordinal) == true
+        ? "source changed during the move" + Detail[SourceChangedKey.Length..]
+        : Detail;
+}
 
 public sealed record TransferProgress(Guid ItemId, long TotalBytes, long TransferredBytes, long VerifiedBytes,
     double? BytesPerSecond, TimeSpan? Remaining);
@@ -367,7 +375,11 @@ public sealed class TransferQueue
                 Detail = item.Plan!.Replacement is { } replaced ? "transfer.original_retained:" + replaced.RetentionKey : null,
                 TransferredBytes = item.Plan!.ExpectedSource.Length, VerifiedBytes = item.Plan.ExpectedSource.Length
             }, token).ConfigureAwait(false)
-            : await SaveStoppedAsync(item with { State = TransferState.NeedsAttention, Detail = "transfer.needs_attention" }, token).ConfigureAwait(false);
+            : await SaveStoppedAsync(item with
+            {
+                State = TransferState.NeedsAttention,
+                Detail = await runner.AttentionDetailAsync(item.OperationId!.Value, item.Plan!, token).ConfigureAwait(false)
+            }, token).ConfigureAwait(false);
     }
 
     private void OnBytes(TransferBytes bytes)
