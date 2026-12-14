@@ -58,6 +58,75 @@ public sealed class ReplacementTests
     }
 
     [Fact]
+    public async Task CancellationOnAnotherThreadWaitsForApplyToExitBeforeRestoring()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var (_, destination, id) = await PrepareAsync(t);
+        var displaced = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(20);
+        t.Files.Fault = (point, _) =>
+        {
+            if (point != "after-displace") return;
+            displaced.SetResult(Environment.CurrentManagedThreadId);
+            if (!resume.Wait(timeout)) throw new TimeoutException("Cancellation never released promotion.");
+        };
+
+        var run = t.Queue.RunAsync();
+        try
+        {
+            var worker = await displaced.Task.WaitAsync(timeout);
+            Assert.NotEqual(worker, Environment.CurrentManagedThreadId);
+            await t.Queue.CancelAsync(id).WaitAsync(timeout);
+            // Apply is still between the two renames. Only the worker may restore the original.
+            Assert.Equal(TransferState.Running, t.Item(id).State);
+            Assert.False(File.Exists(destination));
+            Assert.Equal(Original, File.ReadAllBytes(t.Item(id).Plan!.Replacement!.RetentionKey));
+        }
+        finally
+        {
+            resume.Set();
+            await run.WaitAsync(timeout);
+        }
+
+        var cancelled = t.Item(id);
+        Assert.Equal(TransferState.Cancelled, cancelled.State);
+        Assert.False(cancelled.RecoveryPending);
+        Assert.Contains("transfer.original_at:" + destination, cancelled.Detail);
+        Assert.Equal(Original, File.ReadAllBytes(destination));
+        Assert.False(File.Exists(cancelled.Plan!.Replacement!.RetentionKey));
+        Assert.Equal(cancelled, Assert.Single(await new SqliteTransferQueueStore(t.Paths).LoadAsync(default)));
+    }
+
+    [Fact]
+    public async Task MissingRetainedOriginalReportsBothPathsAndAllowsExplicitRetry()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var (source, destination, id) = await PrepareAsync(t);
+        t.Files.Fault = (point, _) =>
+        {
+            if (point == "after-displace") throw new SimulatedExit();
+        };
+        await Assert.ThrowsAsync<SimulatedExit>(() => t.Queue.RunAsync());
+        var retained = t.Item(id).Plan!.Replacement!.RetentionKey;
+        File.Move(retained, retained + ".away");
+
+        await t.RestartAsync();
+        var interrupted = t.Item(id);
+        Assert.Equal(TransferState.NeedsAttention, interrupted.State);
+        Assert.False(interrupted.RecoveryPending);
+        Assert.Contains("transfer.original_missing:" + retained, interrupted.Detail);
+        Assert.Contains(destination, interrupted.Detail);
+        Assert.False(File.Exists(destination));
+        Assert.Equal(Original, File.ReadAllBytes(retained + ".away"));
+
+        await t.Queue.RetryAsync(id);
+        await t.Queue.RunAsync();
+        Assert.Equal(TransferState.Completed, t.Item(id).State);
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(destination));
+    }
+
+    [Fact]
     public async Task RestartRecoversFromDurableIntentEvenWhenTheSourceHasGone()
     {
         using var t = await TransferQueueTests.Harness.StartAsync();

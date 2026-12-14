@@ -98,8 +98,9 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
         var replacement = plan.Replacement ?? throw new ArgumentException("Missing replacement plan.", nameof(plan));
         var retained = ReplacementPath(replacement.SlotId, destination, replacement.RetentionKey);
         var displaced = Read(retained, null, token);
-        if (displaced is null && Read(destination, null, token) == replacement.Original)
-            return ReplacementState.OriginalInPlace;
+        if (displaced is null)
+            return Read(destination, null, token) == replacement.Original
+                ? ReplacementState.OriginalInPlace : ReplacementState.OriginalMissing;
         if (displaced != replacement.Original) throw new OperationConflictException();
         if (Taken(destination))
             return Read(destination, null, token) == verifiedPartial ? ReplacementState.Promoted : ReplacementState.Retained;

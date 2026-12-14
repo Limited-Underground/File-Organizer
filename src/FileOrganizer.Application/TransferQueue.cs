@@ -30,7 +30,7 @@ public interface ITransferQueueStore
 /// <summary>Bytes written to, and verified in, one operation's partial or destination.</summary>
 public sealed record TransferBytes(Guid OperationId, long Written, long Verified);
 
-public enum ReplacementState { OriginalInPlace, Promoted, Retained }
+public enum ReplacementState { OriginalInPlace, Promoted, Retained, OriginalMissing }
 
 /// <summary>The file adapter plus the planning calls the queue needs before an operation starts.</summary>
 public interface ITransferFileSystem : IOperationFileSystem
@@ -76,6 +76,8 @@ public sealed class TransferQueue
     private readonly IReadOnlyList<TimeSpan> retryDelays;
     private readonly object gate = new();
     private readonly SemaphoreSlim running = new(1, 1);
+    // Serialize claiming the next item with cancelling an idle item. Never held during file I/O.
+    private readonly SemaphoreSlim dispatch = new(1, 1);
     private readonly Queue<(long Ticks, long Written)> samples = new();
     private List<TransferItem> items = [];
     private bool loaded;
@@ -109,6 +111,14 @@ public sealed class TransferQueue
     }
 
     public async Task LoadAsync(CancellationToken token = default)
+    {
+        // Loading can restore a displaced file. It must not overlap the runner's promotion.
+        await running.WaitAsync(token).ConfigureAwait(false);
+        try { await LoadExclusiveAsync(token).ConfigureAwait(false); }
+        finally { running.Release(); }
+    }
+
+    private async Task LoadExclusiveAsync(CancellationToken token)
     {
         var stored = (await store.LoadAsync(token).ConfigureAwait(false)).OrderBy(item => item.Ordinal).ToList();
         for (var i = 0; i < stored.Count; i++)
@@ -176,18 +186,29 @@ public sealed class TransferQueue
     /// <summary>Cancels one item. Source and any partial output stay; the item records where the partial is.</summary>
     public async Task CancelAsync(Guid itemId, CancellationToken token = default)
     {
-        lock (gate)
+        TransferItem cancelled;
+        await dispatch.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            if (currentItem == itemId && currentStop is not null)
+            lock (gate)
             {
-                currentReason = StopReason.Cancel;
-                currentStop.Cancel();
-                return;
+                if (currentItem == itemId && currentStop is not null)
+                {
+                    // The runner owns the two renames and any recovery after ApplyAsync exits.
+                    currentReason = StopReason.Cancel;
+                    currentStop.Cancel();
+                    return;
+                }
             }
+            var item = Find(itemId);
+            if (item.State is not (TransferState.Queued or TransferState.Paused or TransferState.Conflict or TransferState.Failed))
+                return;
+
+            cancelled = item with { State = TransferState.Cancelled, Detail = CancelDetail(item) };
+            await PersistAsync(cancelled, token).ConfigureAwait(false);
         }
-        var item = Find(itemId);
-        if (item.State is TransferState.Queued or TransferState.Paused or TransferState.Conflict or TransferState.Failed)
-            await SaveAsync(item with { State = TransferState.Cancelled, Detail = CancelDetail(item) }, token).ConfigureAwait(false);
+        finally { dispatch.Release(); }
+        ItemChanged?.Invoke(cancelled);
     }
 
     /// <summary>Puts a Failed or NeedsAttention item back in line. NeedsAttention starts a new attempt.</summary>
@@ -220,30 +241,32 @@ public sealed class TransferQueue
         {
             while (!token.IsCancellationRequested)
             {
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
                 TransferItem? next;
-                lock (gate)
+                await dispatch.WaitAsync(token).ConfigureAwait(false);
+                try
                 {
-                    if (IsPaused) return;
-                    next = items.Where(i => i.State == TransferState.Running).OrderBy(i => i.Ordinal).FirstOrDefault()
-                        ?? items.Where(i => i.State == TransferState.Queued).OrderBy(i => i.Ordinal).FirstOrDefault();
+                    lock (gate)
+                    {
+                        if (IsPaused) return;
+                        next = items.Where(i => i.State == TransferState.Running).OrderBy(i => i.Ordinal).FirstOrDefault()
+                            ?? items.Where(i => i.State == TransferState.Queued).OrderBy(i => i.Ordinal).FirstOrDefault();
+                        if (next is null) return;
+                        currentItem = next.Id;
+                        currentStop = stop;
+                        currentReason = StopReason.None;
+                        samples.Clear();
+                    }
                 }
-                if (next is null) return;
-                await RunItemAsync(next, token).ConfigureAwait(false);
+                finally { dispatch.Release(); }
+                await RunItemAsync(next, stop).ConfigureAwait(false);
             }
         }
         finally { running.Release(); }
     }
 
-    private async Task RunItemAsync(TransferItem item, CancellationToken shutdown)
+    private async Task RunItemAsync(TransferItem item, CancellationTokenSource stop)
     {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
-        lock (gate)
-        {
-            currentItem = item.Id;
-            currentStop = stop;
-            currentReason = StopReason.None;
-            samples.Clear();
-        }
         try
         {
             for (var attempt = 0; ; attempt++)
@@ -268,21 +291,21 @@ public sealed class TransferQueue
             lock (gate) reason = currentReason;
             item = Find(item.Id);
             if (reason == StopReason.Pause)
-                await SaveAsync(item with { State = TransferState.Paused, Detail = "transfer.paused" }, CancellationToken.None).ConfigureAwait(false);
+                await SaveStoppedAsync(item with { State = TransferState.Paused, Detail = "transfer.paused" }, CancellationToken.None).ConfigureAwait(false);
             else if (reason == StopReason.Cancel)
-                await SaveAsync(item with { State = TransferState.Cancelled, Detail = CancelDetail(item) }, CancellationToken.None).ConfigureAwait(false);
+                await SaveStoppedAsync(item with { State = TransferState.Cancelled, Detail = CancelDetail(item) }, CancellationToken.None).ConfigureAwait(false);
             else
             {
                 // A shutdown may have interrupted the two renames. Recover before propagating it.
                 if (item.Plan?.Replacement is not null)
-                    await SaveAsync(item, CancellationToken.None, interrupted: true).ConfigureAwait(false);
+                    await SaveStoppedAsync(item, CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
             item = Find(item.Id);
-            await SaveAsync(item with { State = TransferState.Failed, Detail = FailureCode(ex) }, CancellationToken.None).ConfigureAwait(false);
+            await SaveStoppedAsync(item with { State = TransferState.Failed, Detail = FailureCode(ex) }, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -344,7 +367,7 @@ public sealed class TransferQueue
                 Detail = item.Plan!.Replacement is { } replaced ? "transfer.original_retained:" + replaced.RetentionKey : null,
                 TransferredBytes = item.Plan!.ExpectedSource.Length, VerifiedBytes = item.Plan.ExpectedSource.Length
             }, token).ConfigureAwait(false)
-            : await SaveAsync(item with { State = TransferState.NeedsAttention, Detail = "transfer.needs_attention" }, token).ConfigureAwait(false);
+            : await SaveStoppedAsync(item with { State = TransferState.NeedsAttention, Detail = "transfer.needs_attention" }, token).ConfigureAwait(false);
     }
 
     private void OnBytes(TransferBytes bytes)
@@ -415,6 +438,12 @@ public sealed class TransferQueue
             var state = history.Any(r => r is { Kind: OperationRecordKind.Result, Boundary: OperationBoundary.Promote })
                 ? ReplacementState.Promoted
                 : await files.ReconcileReplacementAsync(plan, partial, token).ConfigureAwait(false);
+            if (state == ReplacementState.OriginalMissing)
+                return item with
+                {
+                    State = TransferState.NeedsAttention, RecoveryPending = false,
+                    Detail = $"transfer.original_missing:{replacement.RetentionKey} -> {plan.DestinationKey}"
+                };
             if (item.State == TransferState.Running && state == ReplacementState.Promoted) return item;
 
             var location = state == ReplacementState.OriginalInPlace
@@ -441,11 +470,23 @@ public sealed class TransferQueue
         }
     }
 
-    private async Task<TransferItem> SaveAsync(TransferItem item, CancellationToken token, bool interrupted = false)
+    // Only the runner calls this, after the awaited file operation has returned or thrown.
+    private async Task<TransferItem> SaveStoppedAsync(TransferItem item, CancellationToken token)
     {
-        if (item.Plan?.Replacement is not null && (interrupted ||
-            item.State is TransferState.Failed or TransferState.Cancelled or TransferState.Paused or TransferState.NeedsAttention))
+        if (item.Plan?.Replacement is not null)
             item = await ReconcileAsync(item, CancellationToken.None).ConfigureAwait(false);
+        return await SaveAsync(item, token).ConfigureAwait(false);
+    }
+
+    private async Task<TransferItem> SaveAsync(TransferItem item, CancellationToken token)
+    {
+        await PersistAsync(item, token).ConfigureAwait(false);
+        ItemChanged?.Invoke(item);
+        return item;
+    }
+
+    private async Task PersistAsync(TransferItem item, CancellationToken token)
+    {
         await store.SaveAsync(item, token).ConfigureAwait(false);
         lock (gate)
         {
@@ -453,8 +494,6 @@ public sealed class TransferQueue
             if (index < 0) items.Add(item);
             else items[index] = item;
         }
-        ItemChanged?.Invoke(item);
-        return item;
     }
 
     private void EnsureLoaded()
