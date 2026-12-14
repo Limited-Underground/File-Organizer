@@ -241,7 +241,19 @@ public sealed class TransferQueue
     /// Processes items in order until none can run or the queue is paused. Items left Running by a
     /// stopped process are resumed first. The token is for shutdown: the current item stays Running.
     /// </summary>
-    public async Task RunAsync(CancellationToken token = default)
+    public Task RunAsync(CancellationToken token = default) => RunCoreAsync(null, token);
+
+    /// <summary>
+    /// Processes only these item IDs, including when resuming interrupted work. Capture the
+    /// selection before waiting for the runner so other queue additions cannot expand it.
+    /// </summary>
+    public Task RunItemsAsync(IEnumerable<Guid> itemIds, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(itemIds);
+        return RunCoreAsync(itemIds.ToHashSet(), token);
+    }
+
+    private async Task RunCoreAsync(HashSet<Guid>? itemIds, CancellationToken token)
     {
         EnsureLoaded();
         await running.WaitAsync(token).ConfigureAwait(false);
@@ -257,8 +269,9 @@ public sealed class TransferQueue
                     lock (gate)
                     {
                         if (IsPaused) return;
-                        next = items.Where(i => i.State == TransferState.Running).OrderBy(i => i.Ordinal).FirstOrDefault()
-                            ?? items.Where(i => i.State == TransferState.Queued).OrderBy(i => i.Ordinal).FirstOrDefault();
+                        var eligible = itemIds is null ? items : items.Where(i => itemIds.Contains(i.Id));
+                        next = eligible.Where(i => i.State == TransferState.Running).OrderBy(i => i.Ordinal).FirstOrDefault()
+                            ?? eligible.Where(i => i.State == TransferState.Queued).OrderBy(i => i.Ordinal).FirstOrDefault();
                         if (next is null) return;
                         currentItem = next.Id;
                         currentStop = stop;
