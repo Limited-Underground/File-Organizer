@@ -15,6 +15,8 @@ internal static class NativeFile
     private const uint GenericRead = 0x80000000;
     private const uint DeleteAccess = 0x00010000;
     private const uint ListDirectory = 0x1;
+    private const uint ReadAttributes = 0x80;
+    private const uint WriteAttributes = 0x100;
     private const uint OpenExisting = 3;
     private const uint OpenReparsePoint = 0x00200000;
     private const uint BackupSemantics = 0x02000000;
@@ -43,19 +45,17 @@ internal static class NativeFile
         return BitConverter.ToInt64(bytes, 24);
     }
 
-    public static SafeFileHandle PinDirectory(string path) => OpenPinned(path, directory: true);
-    public static SafeFileHandle OpenForRetention(string path) => OpenPinned(path, directory: false);
+    public static SafeFileHandle PinDirectory(string path) => OpenPinned(path, ListDirectory, BackupSemantics);
+    public static SafeFileHandle OpenForComparison(string path) => OpenPinned(path, GenericRead);
+    public static SafeFileHandle OpenForTimestamp(string path) => OpenPinned(path, ReadAttributes | WriteAttributes);
+    public static SafeFileHandle OpenForRetention(string path) => OpenPinned(path, GenericRead | DeleteAccess, WriteThrough);
 
-    private static SafeFileHandle OpenPinned(string path, bool directory)
+    private static SafeFileHandle OpenPinned(string path, uint access, uint flags = 0)
     {
-        // DELETE access permits the handle itself to rename the file. Share only reads, so
-        // no other handle can modify or replace it while we check its contents and rename it.
-        var handle = CreateFileW(path, directory ? ListDirectory : GenericRead | DeleteAccess,
-            // Windows needs write sharing on the target directory to add the new entry.
-            // Neither parent can be renamed while pinned. The source stays read-shared only.
-            directory ? FileShare.ReadWrite : FileShare.Read, IntPtr.Zero, OpenExisting,
-            OpenReparsePoint | (directory ? BackupSemantics : WriteThrough),
-            IntPtr.Zero);
+        // Open the entry itself. Deny replacement, but allow new children in a pinned directory.
+        var directory = (flags & BackupSemantics) != 0;
+        var handle = CreateFileW(path, access, directory ? FileShare.ReadWrite : FileShare.Read,
+            IntPtr.Zero, OpenExisting, OpenReparsePoint | flags, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastWin32Error();

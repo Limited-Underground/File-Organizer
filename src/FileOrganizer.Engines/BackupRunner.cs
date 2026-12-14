@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using FileOrganizer.Application;
+using Microsoft.Win32.SafeHandles;
 
 namespace FileOrganizer.Engines;
 
@@ -34,10 +35,19 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         var counts = new Counts();
         var results = new List<BackupFileResult>();
         var problems = new List<string>();
-        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(job.Destination));
-        if (!Directory.Exists(destination))
+        var recordName = $"{runId}-{job.Name.Replace(' ', '-')}";
+        using var rootPins = new PinnedDirectories();
+        string destination;
+        try
         {
-            problems.Add("Destination not available: " + destination);
+            destination = LocalFileScope.NormalizePath(job.Destination);
+            rootPins.Pin(Path.GetPathRoot(destination)!, destination);
+            // Check the receipt folder even when there will be no transfers.
+            queue.ResolveDestination(Path.Combine(destination, BackupJob.RunsFolder, recordName + "-summary.txt"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            problems.Add($"Destination not available: {job.Destination} ({Short(ex)})");
             return Summarize(job, runId, started, counts, results, problems);
         }
 
@@ -51,14 +61,11 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
                 var target = Path.Combine(destination, source.Name, Path.GetRelativePath(root, file.FullName));
                 try
                 {
-                    var existing = new FileInfo(target);
                     var replacing = false;
-                    if (Directory.Exists(target))
-                    {
-                        results.Add(new(BackupFileStatus.Failed, file.FullName, target, 0, null, "A folder uses this name at the destination."));
-                        continue;
-                    }
-                    if (existing.Exists)
+                    using var parents = new PinnedDirectories();
+                    var existing = new FileInfo(target);
+                    using var pinned = OpenExisting(destination, existing.FullName, parents);
+                    if (pinned is not null)
                     {
                         if (existing.Length == file.Length && Sha256(target, token) == Sha256(file.FullName, token))
                         {
@@ -77,7 +84,7 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
                         replacing ? ConflictChoice.Replace : ConflictChoice.Ask), token).ConfigureAwait(false);
                     planned.Add((item, file.FullName, target, file.LastWriteTimeUtc, replacing));
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                 {
                     results.Add(new(BackupFileStatus.Failed, file.FullName, target, 0, null, Short(ex)));
                 }
@@ -94,9 +101,16 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
                 results.Add(new(BackupFileStatus.Failed, source, target, 0, null, $"{item.State}: {item.DisplayDetail() ?? "no detail"}"));
                 continue;
             }
-            // Keep the source's last-write time so the next run can recognise an unchanged copy.
-            try { File.SetLastWriteTimeUtc(target, sourceWrite); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            // The folder or file may have changed since the queue finished.
+            try
+            {
+                using var parents = new PinnedDirectories();
+                var path = queue.ResolveDestination(target);
+                parents.Pin(destination, Path.GetDirectoryName(path)!);
+                using var handle = NativeFile.OpenForTimestamp(path);
+                File.SetLastWriteTimeUtc(handle, sourceWrite);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 problems.Add($"Could not set the time on {target}: {Short(ex)}");
             }
@@ -106,8 +120,8 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         }
 
         var summary = Summarize(job, runId, started, counts, results, problems);
-        try { WriteRecords(destination, job, summary, results); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try { WriteRecords(destination, recordName, summary, results); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             summary = summary with { Problems = [.. summary.Problems, "Could not write the run summary: " + Short(ex)] };
         }
@@ -166,15 +180,39 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         SkippedPrivateFiles = counts.SkippedPrivateFiles.ToArray()
     };
 
-    private static void WriteRecords(string destination, BackupJob job, BackupRunSummary summary, List<BackupFileResult> results)
+    private SafeFileHandle? OpenExisting(string destination, string target, PinnedDirectories parents)
     {
-        var runs = Directory.CreateDirectory(Path.Combine(destination, BackupJob.RunsFolder)).FullName;
-        var stem = Path.Combine(runs, $"{summary.RunId}-{job.Name.Replace(' ', '-')}");
-        // Two runs of one job within the same second get numbered records instead of failing.
-        for (var number = 2; File.Exists(stem + "-summary.txt") || File.Exists(stem + "-files.tsv"); number++)
-            stem = Path.Combine(runs, $"{summary.RunId}-{job.Name.Replace(' ', '-')}-{number}");
+        var path = queue.ResolveDestination(target);
+        try
+        {
+            parents.Pin(destination, Path.GetDirectoryName(path)!);
+            // A directory opened as a file would otherwise be reported as access denied.
+            var kind = File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint);
+            if (kind == FileAttributes.Directory)
+                throw new DestinationException("A folder uses this name at the destination.");
+
+            // Sharing writes or deletes would allow the file to change during comparison.
+            return NativeFile.OpenForComparison(path);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) // Sharing or lock violation
+        {
+            throw new DestinationException("destination busy", ex);
+        }
+    }
+
+    private void WriteRecords(string destination, string name, BackupRunSummary summary, List<BackupFileResult> results)
+    {
+        var runs = Path.Combine(destination, BackupJob.RunsFolder);
+        queue.ResolveDestination(Path.Combine(runs, name + "-summary.txt"));
+        Directory.CreateDirectory(runs);
+        using var folder = NativeFile.PinDirectory(runs);
+        // Use a fresh name for two runs in one second. CreateNew also refuses a late collision.
+        var stem = Path.Combine(runs, name);
+        for (var number = 2; RecordExists(stem + "-summary.txt") || RecordExists(stem + "-files.tsv"); number++)
+            stem = Path.Combine(runs, $"{name}-{number}");
         var text = new StringBuilder()
-            .AppendLine(CultureInfo.InvariantCulture, $"File Organizer backup: {job.Name}")
+            .AppendLine(CultureInfo.InvariantCulture, $"File Organizer backup: {summary.Job}")
             .AppendLine(CultureInfo.InvariantCulture, $"Run {summary.RunId}, {summary.StartedUtc:u} to {summary.FinishedUtc:u}")
             .AppendLine(CultureInfo.InvariantCulture, $"New {summary.New}, replaced {summary.Replaced} (older copies kept), unchanged {summary.Unchanged}, differs {summary.Differs}, failed {summary.Failed}")
             .AppendLine(CultureInfo.InvariantCulture, $"Bytes copied and checked by SHA-256: {summary.BytesCopied}")
@@ -191,6 +229,17 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         WriteDurably(stem + "-summary.txt", text.ToString());
     }
 
+    private bool RecordExists(string path)
+    {
+        var resolved = queue.ResolveDestination(path);
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(resolved); }
+        catch (FileNotFoundException) { return false; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("A backup record is a link.");
+        return true;
+    }
+
     private static void WriteDurably(string path, string content)
     {
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -205,9 +254,13 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
+    private sealed class DestinationException(string message, Exception? inner = null) : IOException(message, inner);
+
     private static string Short(Exception ex) => ex switch
     {
+        DestinationException => ex.Message,
         UnauthorizedAccessException => "access denied",
+        ArgumentException => "invalid transfer path",
         FileNotFoundException or DirectoryNotFoundException => "not found",
         _ => "read or write error",
     };
