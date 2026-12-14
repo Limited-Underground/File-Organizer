@@ -94,7 +94,7 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
             var item = queue.Items.Single(i => i.Id == planItem.Id);
             if (item.State != TransferState.Completed || item.Plan is not { } plan)
             {
-                results.Add(new(BackupFileStatus.Failed, source, target, 0, null, $"{item.State}: {item.Detail ?? "no detail"}"));
+                results.Add(new(BackupFileStatus.Failed, source, target, 0, null, $"{item.State}: {item.DisplayDetail() ?? "no detail"}"));
                 continue;
             }
             // Keep the source's last-write time so the next run can recognise an unchanged copy.

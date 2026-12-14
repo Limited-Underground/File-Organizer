@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using FileOrganizer.Application;
+using Microsoft.Win32.SafeHandles;
 
 namespace FileOrganizer.Engines;
 
@@ -55,7 +56,7 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
         Task.Run(() => Apply(id, plan, boundary, observedBefore, token), token);
 
     public Task<OperationFile> DescribeSourceAsync(string sourceKey, CancellationToken token) =>
-        Task.Run(() => Read(scope.Resolve(sourceKey), null, token) ?? throw new FileNotFoundException("The source file is missing."), token);
+        Task.Run(() => Read(scope.Resolve(sourceKey), null, token, source: true) ?? throw new FileNotFoundException("The source file is missing."), token);
 
     public Task<bool> DestinationTakenAsync(string destinationKey, CancellationToken token) =>
         Task.Run(() => Taken(scope.Resolve(destinationKey)), token);
@@ -173,7 +174,7 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
                     throw new OperationConflictException();
                 CreateRetentionFolder(Path.GetDirectoryName(paths.Retained)!);
                 Fault?.Invoke("before-retain", id);
-                Rename(paths.Source, paths.Retained);
+                RetainSource(id, paths, source, token);
                 Fault?.Invoke("after-retain", id);
                 break;
             default:
@@ -252,13 +253,13 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
     }
 
     private OperationSnapshot Observe(Guid id, Paths paths, CancellationToken token) => new(
-        Read(paths.Source, null, token),
+        Read(paths.Source, null, token, source: true),
         Read(paths.Partial, id, token),
         Read(paths.Destination, paths.Displaced is null ? id : null, token),
         Read(paths.Retained, null, token),
         paths.Displaced is null ? null : Read(paths.Displaced, null, token));
 
-    private OperationFile? Read(string path, Guid? verifying, CancellationToken token)
+    private OperationFile? Read(string path, Guid? verifying, CancellationToken token, bool source = false)
     {
         token.ThrowIfCancellationRequested();
         FileAttributes attributes;
@@ -266,15 +267,23 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
             throw new IOException("A transfer name is used by a folder or link.");
+        using var parent = source ? NativeFile.PinDirectory(Path.GetDirectoryName(path)!) : null;
         using var stream = new FileStream(path, new FileStreamOptions
         {
             Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.Read, Options = FileOptions.SequentialScan, BufferSize = 0
         });
+        return Describe(path, stream, parent, verifying, token);
+    }
+
+    private OperationFile Describe(string path, FileStream stream, SafeFileHandle? parent, Guid? verifying,
+        CancellationToken token, bool rehash = false)
+    {
         var stamp = new Stamp(NativeFile.Identity(stream.SafeFileHandle), stream.Length,
             File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks, NativeFile.ChangeTime(stream.SafeFileHandle));
+        var version = parent is null ? null : new SourceVersion(NativeFile.Identity(parent), stamp.LastWriteTicks);
         lock (gate)
-            if (hashes.TryGetValue(path, out var cached) && cached.Stamp == stamp)
-                return new(stamp.Identity, stamp.Length, cached.Sha256);
+            if (!rehash && hashes.TryGetValue(path, out var cached) && cached.Stamp == stamp)
+                return new(stamp.Identity, stamp.Length, cached.Sha256) { Version = version };
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = ArrayPool<byte>.Shared.Rent(chunkBytes);
@@ -294,7 +303,35 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
         finally { ArrayPool<byte>.Shared.Return(buffer); }
         var sha = Convert.ToHexString(hash.GetHashAndReset());
         lock (gate) hashes[path] = (stamp, sha);
-        return new(stamp.Identity, stamp.Length, sha);
+        return new(stamp.Identity, stamp.Length, sha) { Version = version };
+    }
+
+    private void RetainSource(Guid id, Paths paths, OperationFile expected, CancellationToken token)
+    {
+        var parentPath = Path.GetDirectoryName(paths.Source)!;
+        var retentionPath = Path.GetDirectoryName(paths.Retained)!;
+        try
+        {
+            using var parent = NativeFile.PinDirectory(parentPath);
+            using var retention = NativeFile.PinDirectory(retentionPath);
+            LocalFileScope.CheckNoLinks(Path.GetPathRoot(parentPath)!, parentPath, includeLast: true);
+            LocalFileScope.CheckNoLinks(Path.GetPathRoot(retentionPath)!, retentionPath, includeLast: true);
+            using var handle = NativeFile.OpenForRetention(paths.Source);
+            using var input = new FileStream(handle, FileAccess.Read, bufferSize: 1);
+            // A save can preserve length and last-write time. Rehash while the rename handle
+            // excludes writers and other renames, and keep it open through the mutation.
+            if (Describe(paths.Source, input, parent, null, token, rehash: true) != expected)
+                throw new OperationConflictException();
+            Fault?.Invoke("retire-verified", id);
+            token.ThrowIfCancellationRequested();
+            NativeFile.MoveNoReplace(handle, paths.Retained);
+            Forget(paths.Source);
+            Forget(paths.Retained);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or FileAlreadyExistsException)
+        {
+            throw new OperationConflictException();
+        }
     }
 
     private void Rename(string from, string to)
