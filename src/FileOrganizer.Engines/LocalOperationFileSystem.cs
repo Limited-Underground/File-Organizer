@@ -75,25 +75,48 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
         throw new IOException("No free name was found for keep both.");
     }, token);
 
-    public Task DisplaceDestinationAsync(Guid itemId, string destinationKey, CancellationToken token) => Task.Run(() =>
+    public Task<ReplacementPlan> PlanReplacementAsync(Guid slotId, string destinationKey, CancellationToken token) => Task.Run(() =>
     {
         var destination = scope.Resolve(destinationKey);
-        var attributes = File.GetAttributes(destination);
-        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-            throw new IOException("Only a file can be replaced. Folders and links are left alone.");
-        var baseFolder = Path.GetDirectoryName(scope.DisplacedDestinationPath(itemId, destination))!;
-        for (var number = 1; ; number++)
+        var original = Read(destination, null, token) ?? throw new OperationConflictException();
+        // Retrying an item may leave an earlier version in its first slot.
+        var path = ReplacementPath(slotId, destination);
+        if (Taken(path))
         {
-            token.ThrowIfCancellationRequested();
-            var folder = number == 1 ? baseFolder : baseFolder + "-" + number;
-            var target = Path.Combine(folder, Path.GetFileName(destination));
-            if (Taken(target)) continue;
-            CreateRetentionFolder(folder);
-            NativeFile.MoveNoReplace(destination, target);
-            Forget(destination);
-            return;
+            slotId = Guid.NewGuid();
+            path = ReplacementPath(slotId, destination);
+            if (Taken(path)) throw new OperationConflictException();
         }
+        return new ReplacementPlan(slotId, path, original);
     }, token);
+
+    public Task<ReplacementState> ReconcileReplacementAsync(OperationPlan plan, OperationFile verifiedPartial,
+        CancellationToken token) => Task.Run(() =>
+    {
+        // Recovery must also work when the source has disappeared or is no longer accessible.
+        var destination = scope.Resolve(plan.DestinationKey);
+        var replacement = plan.Replacement ?? throw new ArgumentException("Missing replacement plan.", nameof(plan));
+        var retained = ReplacementPath(replacement.SlotId, destination, replacement.RetentionKey);
+        var displaced = Read(retained, null, token);
+        if (displaced is null && Read(destination, null, token) == replacement.Original)
+            return ReplacementState.OriginalInPlace;
+        if (displaced != replacement.Original) throw new OperationConflictException();
+        if (Taken(destination))
+            return Read(destination, null, token) == verifiedPartial ? ReplacementState.Promoted : ReplacementState.Retained;
+
+        Rename(retained, destination);
+        if (Read(destination, null, token) != replacement.Original) throw new OperationConflictException();
+        return ReplacementState.OriginalInPlace;
+    }, token);
+
+    private string ReplacementPath(Guid slotId, string destination, string? recorded = null)
+    {
+        var path = scope.DisplacedDestinationPath(slotId, destination);
+        if (recorded is not null && path != recorded)
+            throw new OperationConflictException();
+        LocalFileScope.CheckNoLinks(scope.RootOf(destination), Path.GetDirectoryName(path)!, includeLast: true);
+        return path;
+    }
 
     public string PartialKey(Guid operationId, string destinationKey) =>
         scope.PartialPath(operationId, scope.Resolve(destinationKey));
@@ -106,10 +129,13 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
         if (Observe(id, paths, token) != observedBefore || observedBefore.Source != plan.ExpectedSource)
             throw new OperationConflictException();
         var source = plan.ExpectedSource;
+        if (boundary != OperationBoundary.RetainSource && (observedBefore.Destination != plan.Replacement?.Original ||
+            observedBefore.DisplacedDestination is not null || observedBefore.RetainedSource is not null))
+            throw new OperationConflictException();
         switch (boundary)
         {
             case OperationBoundary.CreatePartial:
-                if (observedBefore.Partial is not null || observedBefore.Destination is not null || observedBefore.RetainedSource is not null)
+                if (observedBefore.Partial is not null)
                     throw new OperationConflictException();
                 Directory.CreateDirectory(Path.GetDirectoryName(paths.Destination)!);
                 LocalFileScope.CheckNoLinks(scope.RootOf(paths.Destination), Path.GetDirectoryName(paths.Destination)!, includeLast: true);
@@ -119,17 +145,24 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
                 Fault?.Invoke("partial-created", id);
                 break;
             case OperationBoundary.WriteAndFlush:
-                if (observedBefore.Partial is not { } partial || partial.Length > source.Length ||
-                    observedBefore.Destination is not null || observedBefore.RetainedSource is not null)
+                if (observedBefore.Partial is not { } partial || partial.Length > source.Length)
                     throw new OperationConflictException();
                 Write(id, paths, source, partial, token);
                 Fault?.Invoke("written", id);
                 break;
             case OperationBoundary.Promote:
-                if (observedBefore.Partial is not { } complete || complete.Length != source.Length || complete.Sha256 != source.Sha256 ||
-                    observedBefore.Destination is not null || observedBefore.RetainedSource is not null)
+                if (observedBefore.Partial is not { } complete || complete.Length != source.Length || complete.Sha256 != source.Sha256)
                     throw new OperationConflictException();
                 Fault?.Invoke("before-promote", id);
+                if (paths.Displaced is { } displaced)
+                {
+                    CreateRetentionFolder(Path.GetDirectoryName(displaced)!);
+                    if (Observe(id, Locate(id, plan), token) != observedBefore)
+                        throw new OperationConflictException();
+                    Rename(paths.Destination, displaced);
+                    Fault?.Invoke("after-displace", id);
+                    token.ThrowIfCancellationRequested();
+                }
                 Rename(paths.Partial, paths.Destination);
                 Fault?.Invoke("after-promote", id);
                 break;
@@ -220,8 +253,9 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
     private OperationSnapshot Observe(Guid id, Paths paths, CancellationToken token) => new(
         Read(paths.Source, null, token),
         Read(paths.Partial, id, token),
-        Read(paths.Destination, id, token),
-        Read(paths.Retained, null, token));
+        Read(paths.Destination, paths.Displaced is null ? id : null, token),
+        Read(paths.Retained, null, token),
+        paths.Displaced is null ? null : Read(paths.Displaced, null, token));
 
     private OperationFile? Read(string path, Guid? verifying, CancellationToken token)
     {
@@ -322,10 +356,13 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
     {
         var source = scope.Resolve(plan.SourceKey);
         var destination = scope.Resolve(plan.DestinationKey);
-        return new(source, destination, scope.PartialPath(id, destination), scope.RetainedSourcePath(id, source));
+        var displaced = plan.Replacement is { } replacement
+            ? ReplacementPath(replacement.SlotId, destination, replacement.RetentionKey)
+            : null;
+        return new(source, destination, scope.PartialPath(id, destination), scope.RetainedSourcePath(id, source), displaced);
     }
 
-    private sealed record Paths(string Source, string Destination, string Partial, string Retained);
+    private sealed record Paths(string Source, string Destination, string Partial, string Retained, string? Displaced);
 
     private readonly record struct Stamp(string Identity, long Length, long LastWriteTicks, long ChangeTicks);
 }

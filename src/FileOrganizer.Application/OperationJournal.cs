@@ -7,8 +7,10 @@ public enum OperationOutcome { Completed, NeedsAttention }
 
 public sealed record OperationFile(string Identity, long Length, string Sha256);
 public sealed record OperationSnapshot(OperationFile? Source, OperationFile? Partial,
-    OperationFile? Destination, OperationFile? RetainedSource);
-public sealed record OperationPlan(string SourceKey, string DestinationKey, OperationMode Mode, OperationFile ExpectedSource);
+    OperationFile? Destination, OperationFile? RetainedSource, OperationFile? DisplacedDestination = null);
+public sealed record ReplacementPlan(Guid SlotId, string RetentionKey, OperationFile Original);
+public sealed record OperationPlan(string SourceKey, string DestinationKey, OperationMode Mode, OperationFile ExpectedSource,
+    ReplacementPlan? Replacement = null);
 public sealed record OperationJournalEntry(int Sequence, OperationRecordKind Kind,
     OperationBoundary? Boundary = null, OperationPlan? Plan = null, OperationSnapshot? Observation = null);
 
@@ -41,7 +43,7 @@ public interface IOperationFileSystem
 public sealed class OperationConflictException() : IOException("The operation precondition changed.");
 
 /// <summary>
-/// Executes a single add-only item. The caller holds the profile lease across each run, including
+/// Executes a single copy or move. The caller holds the profile lease across each run, including
 /// restart recovery. The runner is separate from production filesystem and queue implementations.
 /// </summary>
 public sealed class OperationRunner(IOperationJournal journal, IOperationFileSystem files)
@@ -54,7 +56,10 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
         ArgumentNullException.ThrowIfNull(plan);
         if (id == Guid.Empty || !ValidKey(plan.SourceKey) || !ValidKey(plan.DestinationKey) ||
             string.Equals(plan.SourceKey, plan.DestinationKey, StringComparison.OrdinalIgnoreCase) ||
-            !Enum.IsDefined(plan.Mode) || !ValidFile(plan.ExpectedSource))
+            !Enum.IsDefined(plan.Mode) || !ValidFile(plan.ExpectedSource) ||
+            (plan.Replacement is { } replacement && (replacement.SlotId == Guid.Empty ||
+                !ValidKey(replacement.RetentionKey) || !ValidFile(replacement.Original) ||
+                replacement.Original.Identity == plan.ExpectedSource.Identity)))
             throw new ArgumentException("Invalid operation plan.", nameof(plan));
 
         await Coordinator.WaitAsync(token).ConfigureAwait(false);
@@ -90,7 +95,9 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
         else if (savedPlan != new OperationJournalEntry(0, OperationRecordKind.Plan, Plan: plan))
             throw new InvalidOperationException("Operation ID already belongs to a different or invalid plan.");
 
-        var expected = new OperationSnapshot(plan.ExpectedSource, null, null, null);
+        // The old file stays visible through copy and verification. The durable Promote intent
+        // identifies both files before the adapter moves either one.
+        var expected = new OperationSnapshot(plan.ExpectedSource, null, plan.Replacement?.Original, null);
         for (var index = 0; index < boundaryCount; index++)
         {
             var boundary = (OperationBoundary)index;
@@ -184,7 +191,10 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
             {
                 Partial = partial with { Length = before.Source!.Length, Sha256 = before.Source.Sha256 }
             },
-            OperationBoundary.Promote => after == before with { Destination = before.Partial, Partial = null },
+            OperationBoundary.Promote => after == before with
+            {
+                Destination = before.Partial, Partial = null, DisplacedDestination = before.Destination
+            },
             OperationBoundary.RetainSource => after == before with { RetainedSource = before.Source, Source = null },
             _ => false
         };
@@ -212,7 +222,8 @@ public sealed class OperationRunner(IOperationJournal journal, IOperationFileSys
         (snapshot.Source is null || ValidFile(snapshot.Source)) &&
         (snapshot.Partial is null || ValidFile(snapshot.Partial)) &&
         (snapshot.Destination is null || ValidFile(snapshot.Destination)) &&
-        (snapshot.RetainedSource is null || ValidFile(snapshot.RetainedSource));
+        (snapshot.RetainedSource is null || ValidFile(snapshot.RetainedSource)) &&
+        (snapshot.DisplacedDestination is null || ValidFile(snapshot.DisplacedDestination));
 
     private static InvalidOperationException InvalidJournal() => new("Operation journal sequence or evidence is invalid.");
 }
