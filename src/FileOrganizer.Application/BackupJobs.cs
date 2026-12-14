@@ -106,7 +106,7 @@ public sealed record BackupRunSummary(
     int SkippedKeys, int SkippedSecrets, int SkippedLinks, int SkippedExcluded, long BytesCopied,
     IReadOnlyList<string> Problems)
 {
-    /// <summary>0 when every planned file is in place and checked; 1 when anything differs or failed.</summary>
+    /// <summary>0 when every included file was copied and verified or matched by SHA-256. Any difference or failure returns 1.</summary>
     public int ExitCode => Differs + Failed + Problems.Count == 0 ? 0 : 1;
 }
 

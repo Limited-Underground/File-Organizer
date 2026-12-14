@@ -11,8 +11,7 @@ namespace FileOrganizer.Engines;
 /// scope must include every source folder and the destination.
 /// <list type="bullet">
 /// <item>Files go to &lt;destination&gt;\&lt;source name&gt;\&lt;relative path&gt;.</item>
-/// <item>A copy with the same size and last-write time as its source is left alone (verifyAll
-/// compares SHA-256 instead).</item>
+/// <item>A copy counts as unchanged only when its length and SHA-256 match the source.</item>
 /// <item>A changed file either replaces the copy, with the older copy kept in retention, or is
 /// reported and left alone (add-only). A file deleted on the source stays at the destination.</item>
 /// <item>Links and junctions are not followed. Key and secret files are skipped by name and never opened.</item>
@@ -24,6 +23,7 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
 {
     private readonly TimeProvider time = clock ?? TimeProvider.System;
 
+    /// <remarks>The verifyAll argument remains for compatibility. Every run checks content.</remarks>
     public async Task<BackupRunSummary> RunAsync(BackupJob job, bool verifyAll = false, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(job);
@@ -59,11 +59,6 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
                     }
                     if (existing.Exists)
                     {
-                        if (!verifyAll && existing.Length == file.Length && existing.LastWriteTimeUtc == file.LastWriteTimeUtc)
-                        {
-                            counts.Unchanged++;
-                            continue;
-                        }
                         if (existing.Length == file.Length && Sha256(target, token) == Sha256(file.FullName, token))
                         {
                             counts.Unchanged++;
