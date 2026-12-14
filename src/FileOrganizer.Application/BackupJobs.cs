@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace FileOrganizer.Application;
 
 /// <summary>What a backup run does when a file it copied before has changed on the source.</summary>
@@ -27,12 +29,24 @@ public sealed record BackupJob(
     IReadOnlyList<string>? ExcludeFilePatterns = null,
     BackupSchedule? Schedule = null)
 {
-    /// <summary>Signing keys and certificate stores. Never read or copied by any job.</summary>
-    public static IReadOnlyList<string> KeyFilePatterns { get; } =
-        ["*.key.pem", "*.p12", "*.jks", "*.pfx", "*.dpapi", "*.keystore", "*.snk"];
+    /// <summary>Allow files matching the built-in key and credential names. Explicit job exclusions still apply.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludePrivateFiles { get; init; }
 
-    /// <summary>Secret settings files. Never read or copied by any job.</summary>
-    public static IReadOnlyList<string> SecretFilePatterns { get; } = [".dev.vars", ".env", ".env.*"];
+    /// <summary>Common identity and key store names excluded by default before opening file contents.</summary>
+    public static IReadOnlyList<string> KeyFilePatterns { get; } =
+    [
+        "*.pem", "*.key", "*.ppk", "*.p12", "*.jks", "*.pfx", "*.dpapi", "*.keystore", "*.snk",
+        "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"
+    ];
+
+    /// <summary>Common settings and credential names. Review each source for other sensitive files.</summary>
+    public static IReadOnlyList<string> SecretFilePatterns { get; } =
+    [
+        ".dev.vars", ".env", ".env.*", ".git-credentials", ".netrc", ".npmrc", ".pypirc",
+        "credentials", "credentials.json", "secrets.json", "application_default_credentials.json",
+        "client_secret_*.json", "service-account*.json"
+    ];
 
     /// <summary>Folder under the destination that holds each run's summary and file list.</summary>
     public const string RunsFolder = "Runs";
@@ -106,6 +120,9 @@ public sealed record BackupRunSummary(
     int SkippedKeys, int SkippedSecrets, int SkippedLinks, int SkippedExcluded, long BytesCopied,
     IReadOnlyList<string> Problems)
 {
+    /// <summary>Each file skipped by the built-in name filters, relative to its named source.</summary>
+    public IReadOnlyList<string> SkippedPrivateFiles { get; init; } = [];
+
     /// <summary>0 when every included file was copied and verified or matched by SHA-256. Any difference or failure returns 1.</summary>
     public int ExitCode => Differs + Failed + Problems.Count == 0 ? 0 : 1;
 }

@@ -21,3 +21,16 @@ The completed FO-005 engine retains resumable SQLite-backed capture/frontier/ver
 The authorized B01 run uses one million **synthetic metadata entries**, not one million physical files. The separate authorized B02 initial-scan case uses 20,000 generated files/1 GiB in an internally minted root; no incremental mutation/deletion or FO-006 work is included. Both expensive cases require explicit filtered Release opt-in and are skipped by normal regressions. [Benchmarks](docs/BENCHMARKS.md) owns reproduction/budgets; current counts and actual outcomes belong to [project status](docs/PROJECT_STATUS.md). IX-01 passed for selected disposable roots. Full FO-004 filesystem-capability/removable qualification and downstream gates remain open under their existing tasks.
 
 Start with [project status](docs/PROJECT_STATUS.md), then [requirements](docs/REQUIREMENTS.md), [technology evaluation](docs/TECHNOLOGY.md), [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), and [benchmark plan](docs/BENCHMARKS.md). [Contributing](CONTRIBUTING.md) owns development and maintenance rules. [Publication proposal](docs/PUBLICATION.md) owns the proposed GitHub setup.
+
+## Review backup exclusions
+
+**Existing jobs also use the expanded defaults.** A Keynote presentation named `slides.key` or a public certificate named `site.pem` will be skipped on the next run unless the job opts in. Files already backed up stay in place.
+
+Before running a backup, review each source folder and the destination. Add project-specific filenames to `ExcludeFilePatterns` and folder names to `ExcludeFolderNames`. Use `ExcludeTopFolders` on a source for exclusions limited to its immediate subfolders.
+
+The backup engine checks each filename against the [built-in patterns](src/FileOrganizer.Application/BackupJobs.cs) at every depth, ignoring case. By default it skips matches before opening file contents. To include these files for one job, set `"IncludePrivateFiles": true` in that job’s saved definition. A missing or false setting keeps the defaults. Opting in allows **all** the names below, including private keys and credentials. Explicit file and folder exclusions still apply.
+
+- Identity and key store patterns include `*.pem` (including `*.key.pem`), `*.key`, `*.ppk`, `*.p12`, `*.jks`, `*.pfx`, `*.dpapi`, `*.keystore`, `*.snk`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ecdsa_sk`, `id_ed25519` and `id_ed25519_sk`.
+- Settings and credential patterns include `.dev.vars`, `.env`, `.env.*`, `.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`, `credentials`, `credentials.json`, `secrets.json`, `application_default_credentials.json`, `client_secret_*.json` and `service-account*.json`.
+
+The run summary in `Runs` lists every file skipped by these defaults under its source name and relative path. Treat the summary as sensitive because it contains filenames. The engine does not inspect file contents for secrets. A renamed key, an archive or a configuration file with a different name may still be copied. Review the destination for sensitive files from earlier runs because new exclusions leave existing copies in place.
