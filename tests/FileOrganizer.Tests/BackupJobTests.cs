@@ -95,19 +95,24 @@ public sealed class BackupJobTests
         t.Write("Projects", "ledger.csv", "1,2,3");
         await t.RunAsync(t.Job(BackupChangedFile.ReportOnly));
         t.Write("Projects", "ledger.csv", "9,9,9");
+        File.SetLastWriteTimeUtc(Path.Combine(t.Folder("Projects"), "ledger.csv"),
+            File.GetLastWriteTimeUtc(Path.Combine(t.Destination, @"Projects\ledger.csv")));
         t.Clock.Advance(TimeSpan.FromMinutes(1));
 
         var summary = await t.RunAsync(t.Job(BackupChangedFile.ReportOnly));
 
         Assert.Equal(1, summary.ExitCode);
         Assert.Equal(1, summary.Differs);
+        Assert.Equal(0, summary.Unchanged);
         Assert.Equal("1,2,3", File.ReadAllText(Path.Combine(t.Destination, @"Projects\ledger.csv")));
         var text = File.ReadAllText(Directory.GetFiles(Path.Combine(t.Destination, "Runs"), $"{summary.RunId}-*-summary.txt").Single());
         Assert.Contains("DIFFERS", text);
     }
 
-    [Fact]
-    public async Task VerifyAllFindsADamagedCopyWithTheSameSizeAndTimeAndReplacesIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADamagedCopyWithTheSameSizeAndTimeIsAlwaysReplaced(bool verifyAll)
     {
         using var t = await Harness.StartAsync();
         t.Write("Projects", "photo.raw", "ABCDEFGH");
@@ -118,12 +123,31 @@ public sealed class BackupJobTests
         File.SetLastWriteTimeUtc(copy, stamp);
         t.Clock.Advance(TimeSpan.FromMinutes(1));
 
-        Assert.Equal(1, (await t.RunAsync(t.Job())).Unchanged);
-        t.Clock.Advance(TimeSpan.FromMinutes(1));
-        var checkedRun = await t.RunAsync(t.Job(), verifyAll: true);
+        var checkedRun = await t.RunAsync(t.Job(), verifyAll);
 
+        Assert.Equal(0, checkedRun.ExitCode);
+        Assert.Equal(0, checkedRun.Unchanged);
         Assert.Equal(1, checkedRun.Replaced);
         Assert.Equal("ABCDEFGH", File.ReadAllText(copy));
+        var retained = Directory.GetFiles(Path.Combine(t.Destination, LocalFileScope.DefaultRetentionFolder),
+            "photo.raw", SearchOption.AllDirectories);
+        Assert.Equal("ABCDEFGX", File.ReadAllText(Assert.Single(retained)));
+    }
+
+    [Fact]
+    public async Task AnUnreadableCopyWithMatchingMetadataFailsVerification()
+    {
+        using var t = await Harness.StartAsync();
+        t.Write("Projects", "photo.raw", "ABCDEFGH");
+        await t.RunAsync(t.Job());
+        var copy = Path.Combine(t.Destination, @"Projects\photo.raw");
+        using var held = File.Open(copy, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        var summary = await t.RunAsync(t.Job());
+
+        Assert.Equal(1, summary.ExitCode);
+        Assert.Equal(1, summary.Failed);
+        Assert.Equal(0, summary.Unchanged + summary.Replaced);
     }
 
     [Fact]
