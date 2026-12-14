@@ -10,6 +10,96 @@ namespace FileOrganizer.Tests;
 public sealed class SourceRetirementTests
 {
     [Theory]
+    [InlineData(OperationMode.Copy, false)]
+    [InlineData(OperationMode.Copy, true)]
+    [InlineData(OperationMode.Move, false)]
+    [InlineData(OperationMode.Move, true)]
+    public async Task TimestampOnlyChangeBeforePromotionBlocksOnlySourceRetirement(OperationMode mode, bool replace)
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var source = t.Source("draft.bin", 8192);
+        var destination = t.Dest("draft.bin");
+        var bytes = File.ReadAllBytes(source);
+        var touched = File.GetLastWriteTimeUtc(source).AddMinutes(1);
+        if (replace) File.WriteAllText(destination, "old destination");
+        var item = await t.Queue.AddAsync(new(source, destination, mode, replace ? ConflictChoice.Replace : ConflictChoice.Ask));
+        t.Files.Fault = (point, _) =>
+        {
+            if (point == "written") File.SetLastWriteTimeUtc(source, touched);
+        };
+
+        await t.Queue.RunAsync();
+
+        var result = t.Item(item.Id);
+        Assert.Equal(touched, File.GetLastWriteTimeUtc(source));
+        Assert.Equal(bytes, File.ReadAllBytes(source));
+        if (mode == OperationMode.Copy)
+        {
+            Assert.Equal(TransferState.Completed, result.State);
+            Assert.Null(result.Plan!.ExpectedSource.Version);
+            Assert.Equal(bytes, File.ReadAllBytes(destination));
+            if (replace) Assert.Equal("old destination", File.ReadAllText(result.Plan.Replacement!.RetentionKey));
+        }
+        else
+        {
+            Assert.Equal(TransferState.NeedsAttention, result.State);
+            Assert.NotNull(result.Plan!.ExpectedSource.Version);
+            Assert.Equal("source changed during the move", result.DisplayDetail());
+            if (replace) Assert.Equal("old destination", File.ReadAllText(destination));
+            else Assert.False(File.Exists(destination));
+        }
+    }
+
+    [Fact]
+    public async Task CopyResumesAndReplaysAnOlderJournalWithSourceVersionEvidence()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var source = t.Source("draft.bin", 8192);
+        var destination = t.Dest("draft.bin");
+        var id = Guid.NewGuid();
+        var expected = await t.Files.DescribeSourceAsync(source, default);
+        Assert.NotNull(expected.Version);
+        var plan = new OperationPlan(source, destination, OperationMode.Copy, expected);
+        var journal = new SqliteOperationJournal(t.Paths);
+        var before = await t.Files.ObserveAsync(id, plan, default);
+        await journal.AppendAsync(id, new(0, OperationRecordKind.Plan, Plan: plan), default);
+        await journal.AppendAsync(id, new(1, OperationRecordKind.Intent, OperationBoundary.CreatePartial, Observation: before), default);
+        var created = await t.Files.ApplyAsync(id, plan, OperationBoundary.CreatePartial, before, default);
+        await journal.AppendAsync(id, new(2, OperationRecordKind.Result, OperationBoundary.CreatePartial, Observation: created), default);
+        File.SetLastWriteTimeUtc(source, File.GetLastWriteTimeUtc(source).AddMinutes(1));
+
+        var runner = new OperationRunner(journal, t.Files);
+        Assert.Equal(OperationOutcome.Completed, await runner.RunAsync(id, plan));
+        Assert.Equal(OperationOutcome.Completed, await runner.RunAsync(id, plan));
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(destination));
+        Assert.Equal(created, (await journal.ReadAsync(id, default))[2].Observation);
+    }
+
+    [Fact]
+    public async Task CopyStillBlocksChangedContentWithMatchingLengthAndTime()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var source = t.Source("draft.bin", 8192);
+        var destination = t.Dest("draft.bin");
+        var changed = File.ReadAllBytes(source);
+        changed[0] ^= 0xff;
+        var stamp = File.GetLastWriteTimeUtc(source);
+        var item = await t.Queue.AddAsync(new(source, destination, OperationMode.Copy));
+        t.Files.Fault = (point, _) =>
+        {
+            if (point != "written") return;
+            File.WriteAllBytes(source, changed);
+            File.SetLastWriteTimeUtc(source, stamp);
+        };
+
+        await t.Queue.RunAsync();
+
+        Assert.Equal(TransferState.NeedsAttention, t.Item(item.Id).State);
+        Assert.Equal(changed, File.ReadAllBytes(source));
+        Assert.False(File.Exists(destination));
+    }
+
+    [Theory]
     [InlineData("after-promote", false)]
     [InlineData("before-retain", false)]
     [InlineData("before-retain", true)]
@@ -111,7 +201,7 @@ public sealed class SourceRetirementTests
         Assert.False(result.RecoveryPending);
         Assert.StartsWith("transfer.source_changed_during_move", result.Detail);
         Assert.Contains("transfer.original_retained:" + retained, result.Detail);
-        Assert.Equal("source changed during the move transfer.original_retained:" + retained, result.DisplayDetail());
+        Assert.Equal("source changed during the move. Original file retained at " + retained, result.DisplayDetail());
         Assert.Equal("newer source", File.ReadAllText(source));
         Assert.Equal(copied, File.ReadAllBytes(destination));
         Assert.Equal("previous destination", File.ReadAllText(retained));

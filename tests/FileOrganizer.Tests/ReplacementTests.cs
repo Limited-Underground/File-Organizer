@@ -58,6 +58,45 @@ public sealed class ReplacementTests
     }
 
     [Fact]
+    public async Task RetryAfterFailureBetweenRenamesCompletesAndRetainsTheRestoredOriginal()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var (source, destination, id) = await PrepareAsync(t);
+        var replacement = File.ReadAllBytes(source);
+        var interrupted = false;
+        t.Files.Fault = (point, _) =>
+        {
+            if (point != "after-displace") return;
+            interrupted = true;
+            Assert.False(File.Exists(destination));
+            throw new IOException("Interrupted promotion");
+        };
+
+        await t.Queue.RunAsync();
+
+        Assert.True(interrupted);
+        var failed = t.Item(id);
+        Assert.Equal(TransferState.Failed, failed.State);
+        Assert.False(failed.RecoveryPending);
+        Assert.Equal(Original, File.ReadAllBytes(destination));
+        var retained = failed.Plan!.Replacement!.RetentionKey;
+        var partial = t.Files.PartialKey(failed.OperationId!.Value, destination);
+        Assert.False(File.Exists(retained));
+        Assert.Equal(replacement, File.ReadAllBytes(partial));
+
+        t.Files.Fault = null;
+        await t.Queue.RetryAsync(id);
+        await t.Queue.RunAsync();
+
+        var completed = t.Item(id);
+        Assert.Equal(TransferState.Completed, completed.State);
+        Assert.Equal(failed.OperationId, completed.OperationId);
+        Assert.Equal(replacement, File.ReadAllBytes(destination));
+        Assert.Equal(Original, File.ReadAllBytes(retained));
+        Assert.False(File.Exists(partial));
+    }
+
+    [Fact]
     public async Task CancellationOnAnotherThreadWaitsForApplyToExitBeforeRestoring()
     {
         using var t = await TransferQueueTests.Harness.StartAsync();
