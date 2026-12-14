@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace FileOrganizer.Application;
 
 /// <summary>What a backup run does when a file it copied before has changed on the source.</summary>
@@ -27,7 +29,11 @@ public sealed record BackupJob(
     IReadOnlyList<string>? ExcludeFilePatterns = null,
     BackupSchedule? Schedule = null)
 {
-    /// <summary>Common identity and key store names excluded before opening file contents.</summary>
+    /// <summary>Allow files matching the built-in key and credential names. Explicit job exclusions still apply.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludePrivateFiles { get; init; }
+
+    /// <summary>Common identity and key store names excluded by default before opening file contents.</summary>
     public static IReadOnlyList<string> KeyFilePatterns { get; } =
     [
         "*.pem", "*.key", "*.ppk", "*.p12", "*.jks", "*.pfx", "*.dpapi", "*.keystore", "*.snk",
@@ -114,6 +120,9 @@ public sealed record BackupRunSummary(
     int SkippedKeys, int SkippedSecrets, int SkippedLinks, int SkippedExcluded, long BytesCopied,
     IReadOnlyList<string> Problems)
 {
+    /// <summary>Each file skipped by the built-in name filters, relative to its named source.</summary>
+    public IReadOnlyList<string> SkippedPrivateFiles { get; init; } = [];
+
     /// <summary>0 when every included file was copied and verified or matched by SHA-256. Any difference or failure returns 1.</summary>
     public int ExitCode => Differs + Failed + Problems.Count == 0 ? 0 : 1;
 }

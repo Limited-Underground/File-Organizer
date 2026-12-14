@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
+using System.Text.Json;
 using FileOrganizer.Application;
 using FileOrganizer.Engines;
+using FileOrganizer.Persistence;
 using Xunit;
 
 namespace FileOrganizer.Tests;
@@ -45,10 +47,76 @@ public sealed class BackupExclusionTests
         var report = File.ReadAllText(Assert.Single(Directory.GetFiles(runs, "*-summary.txt")));
         Assert.Contains($"{keys.Length} key filename matches", report);
         Assert.Contains($"{settings.Length} secret filename matches", report);
+        var expected = keys.Concat(settings).Select(name => Path.Combine("Source", "nested", name)).Order().ToArray();
+        Assert.Equal(expected, summary.SkippedPrivateFiles.Order());
+        Assert.Equal(expected.Select(path => "SKIPPED (private filename): " + path),
+            File.ReadLines(Assert.Single(Directory.GetFiles(runs, "*-summary.txt")))
+                .Where(line => line.StartsWith("SKIPPED (private filename): ", StringComparison.Ordinal)).Order());
         var copies = Path.Combine(t.DestinationRoot, "Source", "nested");
         foreach (var name in included)
             Assert.Equal("fixture", File.ReadAllText(Path.Combine(copies, name)));
         foreach (var name in keys.Concat(settings).Append("custom.internal"))
             Assert.False(File.Exists(Path.Combine(copies, name)));
+    }
+
+    [Fact]
+    public async Task OptInAppliesOnlyToOneJobAndPreservesExplicitExclusions()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        string[] names = ["slides.key", "public.pem", "credentials", "id_rsa", ".env", "signing.key.pem"];
+        foreach (var name in names.Append("exclude.key").Append(".fo-partial-test"))
+            t.Source(name, 32);
+        var standard = new BackupJob("Standard", [new("Documents", t.SourceRoot)], t.DestinationRoot,
+            ExcludeFilePatterns: ["exclude.key"]);
+        var optedIn = standard with { Name = "Include", IncludePrivateFiles = true };
+        var store = new JsonBackupJobStore(t.Paths);
+        await store.SaveAsync([standard, optedIn], CancellationToken.None);
+        var saved = await store.LoadAsync(CancellationToken.None);
+        Assert.False(saved[0].IncludePrivateFiles);
+        Assert.True(saved[1].IncludePrivateFiles);
+
+        var runner = new BackupRunner(t.Queue);
+        var included = await runner.RunAsync(saved[1]);
+
+        Assert.Equal(0, included.ExitCode);
+        Assert.Equal(names.Length, included.New);
+        Assert.Equal(2, included.SkippedExcluded);
+        Assert.Empty(included.SkippedPrivateFiles);
+        Assert.Equal(0, included.SkippedKeys + included.SkippedSecrets);
+        foreach (var name in names)
+            Assert.Equal(File.ReadAllBytes(Path.Combine(t.SourceRoot, name)),
+                File.ReadAllBytes(Path.Combine(t.DestinationRoot, "Documents", name)));
+        Assert.False(File.Exists(Path.Combine(t.DestinationRoot, "Documents", "exclude.key")));
+        Assert.False(File.Exists(Path.Combine(t.DestinationRoot, "Documents", ".fo-partial-test")));
+
+        var filtered = await runner.RunAsync(saved[0]);
+        Assert.Equal(0, filtered.ExitCode);
+        Assert.Equal(0, filtered.Unchanged);
+        Assert.Equal(names.Length + 1, filtered.SkippedPrivateFiles.Count);
+    }
+
+    [Fact]
+    public async Task LegacyJobDefaultsToSkippingAndIdentifiesDuplicateNamesBySource()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var folders = new[] { "Home", "Work" }.Select(name =>
+            new BackupSource(name, Directory.CreateDirectory(Path.Combine(t.SourceRoot, name)).FullName)).ToArray();
+        foreach (var folder in folders)
+            File.WriteAllText(Path.Combine(folder.Folder, "slides.key"), "presentation");
+        var job = new { Name = "Legacy", Sources = folders, Destination = t.DestinationRoot };
+        var path = Path.Combine(t.Paths.DataDirectory, "backup-jobs.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(new { Version = 1, Jobs = new[] { job } }));
+        var store = new JsonBackupJobStore(t.Paths);
+        var loaded = Assert.Single(await store.LoadAsync(CancellationToken.None));
+        Assert.False(loaded.IncludePrivateFiles);
+
+        var result = await new BackupRunner(t.Queue).RunAsync(loaded);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(2, result.SkippedKeys);
+        Assert.Empty(t.Queue.Items);
+        Assert.Equal(folders.Select(folder => Path.Combine(folder.Name, "slides.key")), result.SkippedPrivateFiles);
+        var report = File.ReadAllText(Assert.Single(Directory.GetFiles(t.Dest(BackupJob.RunsFolder), "*-summary.txt")));
+        foreach (var skipped in result.SkippedPrivateFiles) Assert.Contains(skipped, report);
     }
 }

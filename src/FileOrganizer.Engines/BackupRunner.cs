@@ -14,8 +14,8 @@ namespace FileOrganizer.Engines;
 /// <item>A copy counts as unchanged only when its length and SHA-256 match the source.</item>
 /// <item>A changed file either replaces the copy, with the older copy kept in retention, or is
 /// reported and left alone (add-only). A file deleted on the source stays at the destination.</item>
-/// <item>Links and junctions are not followed. Backup jobs skip files whose names match the built-in
-/// or job-specific patterns. Other files may contain sensitive data.</item>
+/// <item>Links and junctions are not followed. Jobs skip built-in private filenames by default.
+/// Explicit job exclusions always apply. Other files may contain sensitive data.</item>
 /// <item>Each run writes Runs\&lt;run&gt;-&lt;job&gt;-summary.txt and -files.tsv at the destination.</item>
 /// </list>
 /// </summary>
@@ -147,10 +147,9 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
                 }
                 else if (entry is FileInfo file)
                 {
-                    if (BackupJob.Matches(file.Name, BackupJob.SecretFilePatterns)) counts.Secrets++;
-                    else if (BackupJob.Matches(file.Name, BackupJob.KeyFilePatterns)) counts.Keys++;
-                    else if (file.Name.StartsWith(".fo-partial-", StringComparison.OrdinalIgnoreCase) ||
-                             BackupJob.Matches(file.Name, job.ExcludeFilePatterns ?? [])) counts.Excluded++;
+                    if (!job.IncludePrivateFiles && counts.SkipPrivateFile(file, source.Name, root)) continue;
+                    if (file.Name.StartsWith(".fo-partial-", StringComparison.OrdinalIgnoreCase) ||
+                        BackupJob.Matches(file.Name, job.ExcludeFilePatterns ?? [])) counts.Excluded++;
                     else yield return file;
                 }
             }
@@ -162,7 +161,10 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         job.Name, runId, started, time.GetUtcNow(),
         results.Count(r => r.Status == BackupFileStatus.New), results.Count(r => r.Status == BackupFileStatus.Replaced),
         counts.Unchanged, results.Count(r => r.Status == BackupFileStatus.Differs), results.Count(r => r.Status == BackupFileStatus.Failed),
-        counts.Keys, counts.Secrets, counts.Links, counts.Excluded, counts.Bytes, problems.ToArray());
+        counts.Keys, counts.Secrets, counts.Links, counts.Excluded, counts.Bytes, problems.ToArray())
+    {
+        SkippedPrivateFiles = counts.SkippedPrivateFiles.ToArray()
+    };
 
     private static void WriteRecords(string destination, BackupJob job, BackupRunSummary summary, List<BackupFileResult> results)
     {
@@ -178,6 +180,7 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
             .AppendLine(CultureInfo.InvariantCulture, $"Bytes copied and checked by SHA-256: {summary.BytesCopied}")
             .AppendLine(CultureInfo.InvariantCulture, $"Skipped: {summary.SkippedKeys} key filename matches, {summary.SkippedSecrets} secret filename matches, {summary.SkippedLinks} links, {summary.SkippedExcluded} excluded")
             .AppendLine(CultureInfo.InvariantCulture, $"Exit code {summary.ExitCode}");
+        foreach (var path in summary.SkippedPrivateFiles) text.AppendLine("SKIPPED (private filename): " + path);
         foreach (var problem in summary.Problems) text.AppendLine("PROBLEM: " + problem);
         foreach (var result in results.Where(r => r.Status is BackupFileStatus.Differs or BackupFileStatus.Failed))
             text.AppendLine(CultureInfo.InvariantCulture, $"{result.Status.ToString().ToUpperInvariant()}: {result.Destination} ({result.Detail})");
@@ -211,7 +214,18 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
 
     private sealed class Counts
     {
+        public List<string> SkippedPrivateFiles { get; } = [];
         public int Unchanged, Keys, Secrets, Links, Excluded;
         public long Bytes;
+
+        public bool SkipPrivateFile(FileInfo file, string sourceName, string root)
+        {
+            if (BackupJob.Matches(file.Name, BackupJob.SecretFilePatterns)) Secrets++;
+            else if (BackupJob.Matches(file.Name, BackupJob.KeyFilePatterns)) Keys++;
+            else return false;
+
+            SkippedPrivateFiles.Add(Path.Combine(sourceName, Path.GetRelativePath(root, file.FullName)));
+            return true;
+        }
     }
 }

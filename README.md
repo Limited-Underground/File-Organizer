@@ -24,11 +24,13 @@ Start with [project status](docs/PROJECT_STATUS.md), then [requirements](docs/RE
 
 ## Review backup exclusions
 
+**Existing jobs also use the expanded defaults.** A Keynote presentation named `slides.key` or a public certificate named `site.pem` will be skipped on the next run unless the job opts in. Files already backed up stay in place.
+
 Before running a backup, review each source folder and the destination. Add project-specific filenames to `ExcludeFilePatterns` and folder names to `ExcludeFolderNames`. Use `ExcludeTopFolders` on a source for exclusions limited to its immediate subfolders.
 
-The backup engine checks each filename against the [built-in patterns](src/FileOrganizer.Application/BackupJobs.cs) at every depth, ignoring case. It skips matches before opening file contents. Job exclusions add to these defaults.
+The backup engine checks each filename against the [built-in patterns](src/FileOrganizer.Application/BackupJobs.cs) at every depth, ignoring case. By default it skips matches before opening file contents. To include these files for one job, set `"IncludePrivateFiles": true` in that job’s saved definition. A missing or false setting keeps the defaults. Opting in allows **all** the names below, including private keys and credentials. Explicit file and folder exclusions still apply.
 
 - Identity and key store patterns include `*.pem` (including `*.key.pem`), `*.key`, `*.ppk`, `*.p12`, `*.jks`, `*.pfx`, `*.dpapi`, `*.keystore`, `*.snk`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ecdsa_sk`, `id_ed25519` and `id_ed25519_sk`.
 - Settings and credential patterns include `.dev.vars`, `.env`, `.env.*`, `.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`, `credentials`, `credentials.json`, `secrets.json`, `application_default_credentials.json`, `client_secret_*.json` and `service-account*.json`.
 
-The run summary counts filename matches. These defaults also skip public certificates named `*.pem` and presentations named `*.key`. The engine does not inspect file contents for secrets. A renamed key, an archive or a configuration file with a different name may still be copied. Review the destination for sensitive files from earlier runs because new exclusions leave existing copies in place.
+The run summary in `Runs` lists every file skipped by these defaults under its source name and relative path. Treat the summary as sensitive because it contains filenames. The engine does not inspect file contents for secrets. A renamed key, an archive or a configuration file with a different name may still be copied. Review the destination for sensitive files from earlier runs because new exclusions leave existing copies in place.
