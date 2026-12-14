@@ -88,7 +88,8 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
             }
         }
 
-        if (planned.Count > 0) await queue.RunAsync(token).ConfigureAwait(false);
+        if (planned.Count > 0)
+            await queue.RunItemsAsync(planned.Select(p => p.Item.Id), token).ConfigureAwait(false);
         foreach (var (planItem, source, target, sourceWrite, replacing) in planned)
         {
             var item = queue.Items.Single(i => i.Id == planItem.Id);
