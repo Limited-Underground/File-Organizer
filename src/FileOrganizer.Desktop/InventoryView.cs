@@ -1,6 +1,6 @@
 using System.ComponentModel;
-using System.Globalization;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
@@ -47,7 +47,7 @@ internal sealed class InventoryView : Grid, IDisposable
         var tools = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
         catalogs.ItemTemplate = new FuncDataTemplate<IndexedCatalog>((item, _) => new TextBlock
         {
-            Text = item is null ? string.Empty : $"{item.RootIdentity} · {item.EntryCount:N0} entries{(item.HasPublishedGeneration ? string.Empty : " · Unpublished")}",
+            Text = item is null ? string.Empty : CatalogLabel(item),
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
         tools.Children.Add(catalogs); tools.Children.Add(refresh); Grid.SetColumn(refresh, 1);
@@ -86,15 +86,36 @@ internal sealed class InventoryView : Grid, IDisposable
         var headers = CreateRow("Path", "Size", "Modified (UTC)", "Status", true);
         Children.Add(headers); Grid.SetRow(headers, 5);
         rows.ItemTemplate = new FuncDataTemplate<IndexedInventoryRow>((item, _) => item is null ? new TextBlock() :
-            CreateRow(item.RelativePath,
-                item.Kind == InventoryEntryKind.Directory ? "—" : !item.HasSize ? "Unknown" : item.Length.ToString("N0", CultureInfo.CurrentCulture) + " B",
-                item.HasUsableMetadata ? item.ModifiedUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "Unknown",
-                item.ErrorCode is not null ? "Unreadable (" + item.ErrorCode + ")" : item.Kind switch
-                {
-                    InventoryEntryKind.Directory => "Indexed folder",
-                    InventoryEntryKind.ExcludedReparse => "Link excluded",
-                    _ => "Indexed file",
-                }, false));
+            CreateRow(item.RelativePath, AccessibleText.InventorySize(item), AccessibleText.InventoryModified(item),
+                AccessibleText.InventoryStatus(item), false));
+        // Screen readers read a list row's own name; without one they read the internal record text.
+        rows.ContainerPrepared += (_, args) =>
+        {
+            if (args.Container.DataContext is IndexedInventoryRow row)
+                AutomationProperties.SetName(args.Container, AccessibleText.InventoryRowName(row));
+        };
+        catalogs.ContainerPrepared += (_, args) =>
+        {
+            if (args.Container.DataContext is IndexedCatalog catalog)
+                AutomationProperties.SetName(args.Container, CatalogLabel(catalog));
+        };
+        AutomationProperties.SetName(catalogs, "Saved catalog");
+        AutomationProperties.SetName(refresh, "Refresh saved results");
+        AutomationProperties.SetName(cancel, "Cancel loading saved results");
+        AutomationProperties.SetName(search, "Search saved names or paths");
+        AutomationProperties.SetName(scope, "Search in name or path");
+        AutomationProperties.SetName(kind, "Entry kind");
+        AutomationProperties.SetName(apply, "Apply filters");
+        AutomationProperties.SetName(clear, "Clear filters");
+        AutomationProperties.SetName(expander, "Advanced filters");
+        AutomationProperties.SetName(message, "Results status");
+        AutomationProperties.SetName(generation, "Saved generation");
+        AutomationProperties.SetName(appliedSummary, "Applied filters");
+        AutomationProperties.SetName(rows, "Saved results");
+        AutomationProperties.SetName(previous, "Previous page of results");
+        AutomationProperties.SetName(next, "Next page of results");
+        AutomationProperties.SetName(previousCatalogs, "Previous catalogs");
+        AutomationProperties.SetName(nextCatalogs, "More catalogs");
         Children.Add(rows); Grid.SetRow(rows, 6);
         var paging = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"), ColumnSpacing = 8 };
         paging.Children.Add(previousCatalogs); paging.Children.Add(nextCatalogs); Grid.SetColumn(nextCatalogs, 1);
@@ -147,6 +168,9 @@ internal sealed class InventoryView : Grid, IDisposable
             caseMode.SelectedIndex == 1 ? IndexedInventoryCaseMode.MatchCase : IndexedInventoryCaseMode.IgnoreCase,
             metadata.SelectedIndex switch { 1 => IndexedInventoryMetadataMode.Available, 2 => IndexedInventoryMetadataMode.Unavailable, _ => IndexedInventoryMetadataMode.Any }));
     }
+
+    internal static string CatalogLabel(IndexedCatalog item) =>
+        $"{item.RootIdentity} · {item.EntryCount:N0} entries{(item.HasPublishedGeneration ? string.Empty : " · Unpublished")}";
 
     private static void AddEditor(Grid grid, string label, Control editor, int column, int row, string? automationName = null)
     {

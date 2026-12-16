@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -103,6 +102,13 @@ internal sealed class FilesView : Grid, IDisposable
 
             rows.ItemTemplate = new FuncDataTemplate<PaneEntry>((entry, _) =>
                 entry is null ? new TextBlock() : CreateEntry(entry));
+            // Screen readers read a list row's own name; without one they read the internal record text.
+            rows.ContainerPrepared += (_, args) =>
+            {
+                if (args.Container.DataContext is PaneEntry entry)
+                    AutomationProperties.SetName(args.Container, AccessibleText.PaneEntryName(entry));
+            };
+            AutomationProperties.SetName(currentFolder, $"{side} pane current folder");
             var controls = new Control[] { title, path, navigation, listingTools, currentFolder, status, rows };
             for (var index = 0; index < controls.Length; index++)
             {
@@ -146,15 +152,11 @@ internal sealed class FilesView : Grid, IDisposable
 
         private static Control CreateEntry(PaneEntry entry)
         {
-            var type = entry.IsReparsePoint ? "Link" : entry.IsDirectory ? "Folder" : "File";
-            var size = entry.Length is long bytes ? $" · {bytes.ToString("N0", CultureInfo.CurrentCulture)} B" : string.Empty;
-            var modified = entry.ModifiedUtc is DateTimeOffset time
-                ? $" · {time.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC" : string.Empty;
             var name = new TextBlock { Text = entry.Name, TextTrimming = TextTrimming.CharacterEllipsis };
             ToolTip.SetTip(name, entry.Name);
             var details = new TextBlock
             {
-                Text = type + size + modified,
+                Text = AccessibleText.PaneEntryDetails(entry),
                 FontSize = 11,
                 Foreground = Brushes.LightGray,
                 TextTrimming = TextTrimming.CharacterEllipsis
