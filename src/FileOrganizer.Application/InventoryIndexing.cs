@@ -172,7 +172,12 @@ public sealed class PreparedInventorySnapshot
     }
 }
 
-public sealed class InventoryIndexException(string code) : Exception(code)
+public sealed class InventoryIndexException : Exception
 {
-    public string Code { get; } = code;
+    public InventoryIndexException(string code) : base(code) => Code = code;
+
+    /// <summary>Keeps the underlying error for diagnostics. Code alone is what callers show or act on.</summary>
+    public InventoryIndexException(string code, Exception? inner) : base(code, inner) => Code = code;
+
+    public string Code { get; }
 }
