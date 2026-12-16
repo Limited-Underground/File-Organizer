@@ -20,11 +20,14 @@ internal sealed class MainWindow : Window
     private readonly TextBlock pageBody = new() { Text = "Your file-management workspace begins here.", TextWrapping = TextWrapping.Wrap };
     private readonly ContentControl inventoryHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl filesHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly ContentControl backupsHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly PaneViewModel leftPane;
     private readonly PaneViewModel rightPane;
     private readonly FilesView filesView;
     private readonly Border statusPanel;
     private InventoryView? inventoryView;
+    private BackupsViewModel? backups;
+    private BackupsView? backupsView;
     private DesktopRuntime? runtime;
     private AppDataPaths? paths;
     private StoreState? storeState;
@@ -52,9 +55,9 @@ internal sealed class MainWindow : Window
         navigation.Children.Add(new TextBlock { Text = "by Limited Underground", Foreground = Brushes.LightGray, FontSize = 12, Margin = new Thickness(0, 0, 0, 28) });
         AddNavigation(navigation, "Overview", "Your file-management workspace begins here. This development shell initializes local storage and safely manages its background lifecycle.");
         AddNavigation(navigation, "Files", "Browse local folders.");
-        AddNavigation(navigation, "Inventory", "Read saved indexed results.");
-        AddNavigation(navigation, "Transfers", "The transfer engine is a later V1 task. This shell cannot copy, move or delete files.");
-        AddNavigation(navigation, "Settings", "Application data is stored per user. Background services stop when this window closes. No network service or automatic startup is installed.");
+        AddNavigation(navigation, "Backups", "Copy your folders to a backup folder or drive. Every copied file is checked against the original, and nothing at the backup is ever deleted.");
+        // Inventory and Settings stay hidden until they do something useful (D-311).
+        AddNavigation(navigation, "Transfers", "Copying and moving files between folders comes in a later step. To copy folders now, use Backups.");
         var sidebar = new Border { Background = new SolidColorBrush(Color.Parse("#1F2937")), Child = navigation };
         var main = new Grid { Margin = new Thickness(28), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto"), RowSpacing = 14 };
         main.Children.Add(new TextBlock { Text = "V1 DEVELOPMENT FOUNDATION", Foreground = Brushes.LightSkyBlue, FontSize = 12 });
@@ -64,7 +67,8 @@ internal sealed class MainWindow : Window
         main.Children.Add(statusPanel); Grid.SetRow(statusPanel, 3);
         main.Children.Add(inventoryHost); Grid.SetRow(inventoryHost, 4);
         main.Children.Add(filesHost); Grid.SetRow(filesHost, 4);
-        var footer = new TextBlock { Text = "Local first · Apache 2.0 · Read-only indexed results", Foreground = Brushes.LightGray, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        main.Children.Add(backupsHost); Grid.SetRow(backupsHost, 4);
+        var footer = new TextBlock { Text = "Local first · Apache 2.0", Foreground = Brushes.LightGray, FontSize = 12, TextWrapping = TextWrapping.Wrap };
         main.Children.Add(footer); Grid.SetRow(footer, 5);
         var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("220,*") };
         layout.Children.Add(sidebar); Grid.SetColumn(main, 1); layout.Children.Add(main);
@@ -83,15 +87,24 @@ internal sealed class MainWindow : Window
             pageBody.Text = body;
             var inventory = title == "Inventory";
             var files = title == "Files";
+            var backupsPage = title == "Backups";
             inventoryHost.IsVisible = inventory;
             filesHost.IsVisible = files;
+            backupsHost.IsVisible = backupsPage;
             if (!files)
             {
                 leftPane.Cancel();
                 rightPane.Cancel();
             }
             pageBody.IsVisible = !inventory && !files;
-            statusPanel.IsVisible = !inventory && !files;
+            statusPanel.IsVisible = !inventory && !files && !backupsPage;
+            if (backupsPage)
+            {
+                await startup;
+                if (!closing.IsCancellationRequested && pageTitle.Text == "Backups" && backups is { IsLoaded: false })
+                    await backups.LoadAsync(closing.Token);
+                return;
+            }
             if (!inventory)
             {
                 if (runtime?.Inventory.IsLoading == true) runtime.Inventory.Cancel();
@@ -113,6 +126,12 @@ internal sealed class MainWindow : Window
             storeState = await runtime.StartAsync(closing.Token);
             inventoryView = new InventoryView(runtime.Inventory);
             inventoryHost.Content = inventoryView;
+            if (OperatingSystem.IsWindows())
+            {
+                backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths));
+                backupsView = new BackupsView(backups);
+                backupsHost.Content = backupsView;
+            }
             status.Text = $"Ready · Database schema {storeState.SchemaVersion} · Successful startup {storeState.StartupCount}\nBackground host is running. Closing the window cancels and joins it.";
             if (options.SmokeTest && options.AutoClose)
             {
@@ -154,14 +173,21 @@ internal sealed class MainWindow : Window
         shutdownStarted = true;
         inventoryView?.Dispose();
         filesView.Dispose();
+        backupsView?.Dispose();
+        var backupRunning = backups?.IsRunning == true;
         var stopPanes = Task.WhenAll(leftPane.StopAsync(), rightPane.StopAsync());
+        // A running backup stops after its current file and must finish before the profile is released.
+        var stopBackups = backups?.DisposeAsync().AsTask() ?? Task.CompletedTask;
         closing.Cancel();
-        inventoryHost.IsVisible = filesHost.IsVisible = pageBody.IsVisible = false;
+        inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = pageBody.IsVisible = false;
         statusPanel.IsVisible = true;
-        status.Text = "Closing Files and stopping background services…";
+        status.Text = backupRunning
+            ? "Stopping the backup after the current file, then closing…"
+            : "Closing Files and stopping background services…";
         try
         {
-            await Task.WhenAll(stopPanes, StopRuntimeAsync());
+            await Task.WhenAll(stopPanes, stopBackups);
+            await StopRuntimeAsync();
             if (options.SmokeTest && paths is not null)
             {
                 var result = new { success = !failed, schemaVersion = storeState?.SchemaVersion, startupCount = storeState?.StartupCount, workerCompleted = runtime?.Worker.Completion.IsCompletedSuccessfully ?? false, cleanShutdown = true };

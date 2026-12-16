@@ -10,5 +10,6 @@
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <ProjectReference Include="../FileOrganizer.Application/FileOrganizer.Application.csproj" />
     <ProjectReference Include="../FileOrganizer.Persistence/FileOrganizer.Persistence.csproj" />
+    <ProjectReference Include="../FileOrganizer.Engines/FileOrganizer.Engines.csproj" />
   </ItemGroup>
 </Project>
