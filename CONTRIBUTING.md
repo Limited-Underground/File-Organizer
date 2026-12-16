@@ -37,4 +37,4 @@ Build warnings count as errors. A pull request should pass both scripts.
 
 ## Releases
 
-Versions follow SemVer, starting with unreleased 0.1.0 development builds. A passing test run is not a release. Releases need the owner's approval, an independent review, and checked notices and installer.
+Versions follow SemVer, starting with unreleased 0.1.0 development builds. A passing test run is not a release. A release needs an independent review and checked notices and installer.
