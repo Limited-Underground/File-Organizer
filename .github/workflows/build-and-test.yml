@@ -1,0 +1,41 @@
+# Build and test on every pull request and on main, the same way as tools/Test-Development.ps1:
+# locked restore, then Debug and Release builds and tests. No publishing, no deployment, no secrets.
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-and-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Debug and Release tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore, build and test (Debug and Release)
+        shell: pwsh
+        run: ./tools/Test-Development.ps1
+
+      - name: Keep the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: artifacts/**/test-results/*.trx
+          if-no-files-found: ignore
+          retention-days: 14
