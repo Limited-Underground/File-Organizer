@@ -485,6 +485,12 @@
           "Microsoft.Extensions.Hosting": "[10.0.14, )"
         }
       },
+      "fileorganizer.engines": {
+        "type": "Project",
+        "dependencies": {
+          "FileOrganizer.Application": "[0.1.0, )"
+        }
+      },
       "fileorganizer.persistence": {
         "type": "Project",
         "dependencies": {

@@ -123,6 +123,9 @@ public sealed record BackupRunSummary(
     /// <summary>Each file skipped by the built-in name filters, relative to its named source.</summary>
     public IReadOnlyList<string> SkippedPrivateFiles { get; init; } = [];
 
+    /// <summary>One line per file that failed or differs from its backup copy, naming the source file and the reason.</summary>
+    public IReadOnlyList<string> FileProblems { get; init; } = [];
+
     /// <summary>0 when every included file was copied and verified or matched by SHA-256. Any difference or failure returns 1.</summary>
     public int ExitCode => Differs + Failed + Problems.Count == 0 ? 0 : 1;
 }
