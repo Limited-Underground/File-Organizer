@@ -14,7 +14,7 @@ public sealed class InventoryAccessTests
 {
     private const string EvidenceTask = "FO-005-recovery-20261029";
 
-    [Fact]
+    [UnelevatedAclFact]
     public async Task ActualDeniedDirectoryRecordsCoverageGapPreservingSiblingsAndPublishedGeneration()
     {
         using var fixture = FixtureWorkspace.Create(evidenceTask: EvidenceTask);

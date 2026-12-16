@@ -26,7 +26,7 @@ public sealed class StreamingInventoryTests
         Assert.Equal("streaming.generation_free_space", error.Code);
     }
 
-    [Fact]
+    [UnelevatedAclFact]
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public async Task StreamingDeniedDirectoryAndJunctionRemainExplicitCoverageBoundaries()
     {
