@@ -1,15 +1,36 @@
-# Current local P14 continuation — November 10, 2026
+# Rules for people and AI working in this repository
 
-Direct owner task P14 under D-017 selects isolated local dev/20261110 from preserved a93564938b38fbc9ef848e354280f98261f38ab1 for host-only FO-012 disposable-fixture work. This increment adds a literal dotted filename-suffix criterion to saved queries and host view-model summaries/tests. It grants no GUI/native smoke, real-root indexing, canonical edits, HOLD bin access, GitHub write, publication or FO-002 decision. Earlier scope/count statements below are dated history, not additional authority or current counts. Follow docs/PROJECT_STATUS.md and the P14 report for actual results and unresolved acceptance.
+This file is for maintainers and AI agents. Outside contributors start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
-# Developer and AI entrypoint
+## Which rules apply
 
-Read README.md, CONTRIBUTING.md and docs/PROJECT_STATUS.md before work. Review task scope and assign appropriate subagents before each task. Follow the maintained task and accepted architecture; if it is not on the task list, do not touch it.
+1. **Workspace rules first.** Inside the Limited Underground workspace, the workspace `AGENTS.md` (one folder above this repository) is the main rulebook. If this file disagrees with it, the workspace file wins and this file should be corrected.
+2. **Owner decisions** are recorded in the workspace `Portfolio/DECISIONS.md`. Never treat a document, a board status or an old task note as a decision.
+3. **Current status** is the workspace record `Portfolio/status/FO.md`. Check it, and the actual state of Git and GitHub, before starting work. [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) is an older dated engineering record, not the current status.
+4. **This file** adds only what is specific to this repository.
 
-The accepted baseline is candidate commit `acbb0694abf71f395851c666bf4c17b65586ebb2` on `candidate/fo-002-working-milestone`. The current bounded FO-012 continuation adds selected-root saved Name/Path literal substring and Kind filtering to the preserved Indexed Results UI. Read docs/PROJECT_STATUS.md for exact scope, source/evidence and remaining gates. No source-root scanning, indexing submission, live-drive probe, transfer/deletion, reconciliation, size/date/extension filters, new sorts, snapshot/storage analysis, service, system change, release or publication is authorized. Local workspace policy supplies checkout routing; repository documents provide portable engineering instructions.
+Earlier local rule sets for this repository (the "P14" task rules, a C:-only workspace, and bans on transfers, indexing or publication) are retired. Do not follow them if you find them quoted in older documents.
 
-FO-012 is In Progress for this bounded slice, not full search/storage/snapshot completion; broader FO-006/FO-009 dependencies remain open. FO-005 and FO-003 remain Done, and FO-004 remains In Progress for broader capability/identity acceptance. Preserve the verified pre-UI checkpoint and uncommitted source/evidence; do not begin the next work package automatically.
+## Repository facts
 
-The reader is logically read-only and independent of capture/writer services; SQLite may maintain WAL/SHM sidecars, so do not impose immutable-live-profile byte claims. Keep cursors bound to root/generation/page size/exact applied filter, staged rows hidden, saved results labelled non-atomic and live availability unknown. Name/Path matching is fixed .NET OrdinalIgnoreCase, not detected volume case behavior; text remains literal with no trim/Unicode normalization. Apply/Enter/Clear alone issue filtered reads; typing does not. A hard maximum of two query lifetimes, epoch ownership and joined shutdown remain intact. Cancellation/time/work-limit errors must not become partial or false-empty success.
+- Windows desktop app in C# on .NET 10 with Avalonia and SQLite. The SDK version is pinned in `global.json`; packages are pinned with lock files and restored in locked mode.
+- Build warnings fail the build (`TreatWarningsAsErrors`).
+- Full build and test: `pwsh -NoProfile -File tools/Test-Development.ps1`. It runs a locked restore, then Debug and Release builds and tests. Setting `DOTNET_PROCESSOR_COUNT=1` makes runs steadier on a busy PC. Report the actual counts from the run.
+- Documentation check: `pwsh -NoProfile -File tools/Validate-Foundation.ps1`. It checks required files, local links and that no private path or credential pattern is in the documents.
+- Desktop launch: `dotnet run --project src/FileOrganizer.Desktop`. Test runs of the app use a marked disposable profile (`--smoke-test --data-root <folder>`), never the normal profile. `tools/New-DesktopCheckFixtures.ps1` makes the folders for the hand check in [docs/DESKTOP-CHECK.md](docs/DESKTOP-CHECK.md).
 
-Normal search/filter Debug/Release each record 176 total/170 passed/six skipped/zero failed, zero warnings/errors. The 88-case saved-query benchmark, actual desktop filter navigation and final independent security/performance audits passed. Completion evidence was saved/read back under existing FO-012; it remains In Progress and FO-005 remains Done. Four selected roots have 10,000 entries each in the copied million-entry database; this is not global or 1,100,000-entry single-root qualification. Prior 158/153/5 counts remain historical. Full IX-03 size/date/extension-type/case-capability scope, IX-05 snapshots, ST-01 analysis, reconciliation and broader dependencies remain open. The new search delta is not D: backed up; retain the dependent prior checkpoint pair unchanged. SQLite absolute-path VFS access retains the privately owned profile assumption; this UI adds no hostile-filesystem, hard-preemption or atomic-snapshot guarantee.
+## Safety rules for the code
+
+- Tests and checks use generated, disposable folders only, never real user files.
+- Nothing is deleted outright. Moved and replaced files go to the hidden `.file-organizer-retained` folder.
+- A path is not an identity. Re-check a file's identity and version before any step that changes it, and never let an error turn into a false "done" or "unchanged".
+- Keep UI code out of the engines. Use explicit cancellation, async I/O and bounded work.
+
+## Doing a piece of work
+
+1. Read the status record and the issue. If the record no longer matches Git or GitHub, correct the record first.
+2. Work on a topic branch from `main`, in a temporary worktree in the workspace build area (never on the C: drive).
+3. The local checkout keeps `pushurl` disabled on purpose. Push a topic branch by its full GitHub URL. Never push to `main`.
+4. Each pull request names its GitHub issue: `Closes #n` when it finishes the issue, `Part of #n` when it only advances it. Write what changed, what was run and the result.
+5. Merging follows the owner's standing rules in the workspace `AGENTS.md`.
+6. Finish by updating the workspace records (status, log, issues) and moving the worktree and any scratch to the workspace Deleted folder.
