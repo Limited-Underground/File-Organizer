@@ -185,6 +185,31 @@ public sealed class BackupJobTests
         await Assert.ThrowsAsync<ArgumentException>(() => store.SaveAsync([first, first], default));
     }
 
+    [Theory]
+    [InlineData(@"C:\Data\Projects", @"C:\Data")]            // a source inside the destination
+    [InlineData(@"C:\Data", @"C:\Data\Backup")]              // the destination inside a source
+    [InlineData(@"C:\Data", @"c:\data")]                     // the same folder, different letter case
+    [InlineData(@"C:\Data\Projects", @"c:\DATA")]            // a source inside the destination, different case
+    [InlineData(@"c:\data", @"C:\DATA\backup")]              // the destination inside a source, different case
+    [InlineData(@"C:\Data\", @"C:\Data")]                    // a trailing separator
+    [InlineData(@"C:\Data\..\Data\Projects", @"C:\Data")]   // a path with ..
+    [InlineData(@"F:\Photos", @"F:\")]                      // a folder on the drive used as the whole destination
+    public void ASourceAndTheDestinationMayNotOverlapInEitherDirectionOrCase(string source, string destination)
+    {
+        var job = new BackupJob("Nightly", [new("Projects", source)], destination);
+
+        var error = Assert.Throws<ArgumentException>(job.Validate);
+        Assert.Equal("Projects and the destination overlap.", error.Message);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Data", @"C:\Database")]
+    [InlineData(@"C:\Database", @"C:\Data")]
+    [InlineData(@"C:\Data\Projects", @"D:\Data\Projects")]
+    [InlineData(@"C:\Photos", @"F:\")]                      // a whole backup drive as the destination
+    public void FoldersThatOnlyShareANamePrefixDoNotOverlap(string source, string destination) =>
+        new BackupJob("Nightly", [new("Projects", source)], destination).Validate();
+
     [Fact]
     public void JobValidationRefusesOverlapsReservedNamesAndBadSchedules()
     {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using FileOrganizer.Application;
 using FileOrganizer.Desktop;
 using FileOrganizer.Persistence;
@@ -285,6 +286,46 @@ public sealed class BackupsPageTests
         Assert.Contains("plug it in and unlock it", Assert.Single(noDrive.Problems), StringComparison.Ordinal);
         Assert.Equal(1, noSource.New);
         Assert.Contains(noSource.Problems, p => p.Contains("Gone not found", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task KeepingOlderCopiesLeavesEachReplacedVersionRecoverableByteForByte()
+    {
+        var root = new TestWorkspace().Root;
+        var paths = new AppDataPaths(Path.Combine(root, "profile"));
+        using var lease = ProfileLease.Acquire(paths);
+        await new SqliteApplicationStore(paths).InitializeAsync(CancellationToken.None);
+        var photos = Directory.CreateDirectory(Path.Combine(root, "Photos")).FullName;
+        var destination = Directory.CreateDirectory(Path.Combine(root, "Backup")).FullName;
+        var file = Path.Combine(photos, "portrait.raw");
+        byte[] Version(int seed, int length)
+        {
+            var bytes = new byte[length];
+            new Random(seed).NextBytes(bytes);
+            return bytes;
+        }
+        var first = Version(1, 300_000);
+        var second = Version(2, 280_000);
+        var third = Version(3, 310_000);
+        var job = new BackupJobDraft("Pictures", [photos], destination).ToJob();
+        Assert.Equal(BackupChangedFile.KeepOldVersion, job.OnChanged);
+        var service = new QueueBackupRunService(paths);
+
+        File.WriteAllBytes(file, first);
+        await service.RunAsync(job, new Recorder([]), CancellationToken.None).WaitAsync(Deadline);
+        File.WriteAllBytes(file, second);
+        var replacedOnce = await service.RunAsync(job, new Recorder([]), CancellationToken.None).WaitAsync(Deadline);
+        File.WriteAllBytes(file, third);
+        var replacedTwice = await service.RunAsync(job, new Recorder([]), CancellationToken.None).WaitAsync(Deadline);
+
+        Assert.Equal((0, 1), (replacedOnce.ExitCode, replacedOnce.Replaced));
+        Assert.Equal((0, 1), (replacedTwice.ExitCode, replacedTwice.Replaced));
+        Assert.Equal(SHA256.HashData(third), SHA256.HashData(File.ReadAllBytes(Path.Combine(destination, "Photos", "portrait.raw"))));
+        var kept = Directory.GetFiles(Path.Combine(destination, ".file-organizer-retained"), "portrait.raw", SearchOption.AllDirectories)
+            .Select(path => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))).Order().ToArray();
+        Assert.Equal(new[] { Convert.ToHexString(SHA256.HashData(first)), Convert.ToHexString(SHA256.HashData(second)) }.Order(), kept);
+        Assert.Contains("replaced an older copy, which is kept", BackupReport.From(replacedTwice, destination, Invariant).Lines[0], StringComparison.Ordinal);
     }
 
     [Fact]
