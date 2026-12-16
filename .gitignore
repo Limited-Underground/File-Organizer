@@ -22,3 +22,6 @@ tmp/
 *.pfx
 *.p12
 *.snk
+
+# Local Work Inbox exchange folder (screenshots and work items), not project source
+.work-inbox/

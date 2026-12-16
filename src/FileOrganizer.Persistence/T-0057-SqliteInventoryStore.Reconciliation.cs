@@ -89,7 +89,7 @@ public sealed partial class SqliteInventoryStore
             var result = ReadReconciliation(connection, transaction, rootIdentity);
             cancellationToken.ThrowIfCancellationRequested();
             return result;
-        }, cancellationToken), cancellationToken);
+        }, cancellationToken, retryBusy: true), cancellationToken);
     }
 
     private static (InventoryRootState Root, InventoryScanState Scan) ReadPublished(
