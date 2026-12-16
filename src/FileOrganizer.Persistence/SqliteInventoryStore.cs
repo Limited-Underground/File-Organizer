@@ -19,17 +19,51 @@ public sealed partial class SqliteInventoryStore(AppDataPaths paths) : IInventor
     }
 
     public Task<InventoryIndexState> ReadStateAsync(CancellationToken cancellationToken)
-        => Task.Run(() => WithLock(() => ReadState(cancellationToken), cancellationToken), cancellationToken);
+        => Task.Run(() => WithLock(() => ReadState(cancellationToken), cancellationToken, retryBusy: true), cancellationToken);
 
-    private T WithLock<T>(Func<T> action, CancellationToken token)
+    /// <summary>How long one SQLite call waits on a lock held by another connection.</summary>
+    internal TimeSpan BusyWait { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Pauses before each new attempt of a read that SQLite reported busy or locked. The total stays
+    /// near 2 seconds, so a briefly held lock (for example just after another process stopped) does
+    /// not turn into "unavailable", while a lock that stays held still fails visibly.
+    /// </summary>
+    internal IReadOnlyList<TimeSpan> BusyRetryDelays { get; init; } =
+        [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(300),
+         TimeSpan.FromMilliseconds(600), TimeSpan.FromMilliseconds(900)];
+
+    /// <param name="retryBusy">
+    /// Only for actions that do not write. A write that fails part-way is never repeated here,
+    /// and corruption or any other error is reported at once.
+    /// </param>
+    private T WithLock<T>(Func<T> action, CancellationToken token, bool retryBusy = false)
     {
         writer.Wait(token);
-        try { return action(); }
-        catch (SqliteException exception)
-        {
-            throw new InventoryIndexException(exception.SqliteErrorCode is 11 or 26 ? "inventory.corrupt" : "inventory.unavailable");
-        }
+        try { return RunMapped(action, retryBusy ? BusyRetryDelays : [], token); }
         finally { writer.Release(); }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> and maps SQLite errors to inventory codes. SQLITE_BUSY (5) and
+    /// SQLITE_LOCKED (6) are tried again after each delay in <paramref name="busyDelays"/>; corruption
+    /// (11, 26) and every other error are reported at once. The original error stays attached.
+    /// </summary>
+    internal static T RunMapped<T>(Func<T> action, IReadOnlyList<TimeSpan> busyDelays, CancellationToken token)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return action(); }
+            catch (SqliteException exception)
+            {
+                var primary = exception.SqliteErrorCode & 0xff;
+                if (primary is 11 or 26) throw new InventoryIndexException("inventory.corrupt", exception);
+                if (primary is not (5 or 6) || attempt >= busyDelays.Count)
+                    throw new InventoryIndexException("inventory.unavailable", exception);
+                token.WaitHandle.WaitOne(busyDelays[attempt]);
+                token.ThrowIfCancellationRequested();
+            }
+        }
     }
 
     private InventoryIndexResult Index(PreparedInventorySnapshot snapshot, int batchSize, CancellationToken token,
@@ -210,12 +244,14 @@ public sealed partial class SqliteInventoryStore(AppDataPaths paths) : IInventor
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = paths.DatabasePath, Mode = SqliteOpenMode.ReadWrite, Pooling = false, DefaultTimeout = 5
+            DataSource = paths.DatabasePath, Mode = SqliteOpenMode.ReadWrite, Pooling = false,
+            DefaultTimeout = Math.Max(1, (int)Math.Ceiling(BusyWait.TotalSeconds)),
         }.ToString());
         try
         {
             connection.Open();
-            InventorySchema.Execute(connection, null, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;");
+            InventorySchema.Execute(connection, null, string.Create(CultureInfo.InvariantCulture,
+                $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={(int)BusyWait.TotalMilliseconds}; PRAGMA synchronous=FULL;"));
             return connection;
         }
         catch { connection.Dispose(); throw; }
