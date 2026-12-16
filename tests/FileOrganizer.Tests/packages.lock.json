@@ -543,6 +543,7 @@
           "Avalonia.Desktop": "[12.1.4, )",
           "Avalonia.Themes.Fluent": "[12.1.4, )",
           "FileOrganizer.Application": "[0.1.0, )",
+          "FileOrganizer.Engines": "[0.1.0, )",
           "FileOrganizer.Persistence": "[0.1.0, )"
         }
       },

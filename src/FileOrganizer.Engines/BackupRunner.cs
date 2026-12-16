@@ -177,7 +177,11 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
         counts.Unchanged, results.Count(r => r.Status == BackupFileStatus.Differs), results.Count(r => r.Status == BackupFileStatus.Failed),
         counts.Keys, counts.Secrets, counts.Links, counts.Excluded, counts.Bytes, problems.ToArray())
     {
-        SkippedPrivateFiles = counts.SkippedPrivateFiles.ToArray()
+        SkippedPrivateFiles = counts.SkippedPrivateFiles.ToArray(),
+        FileProblems = results.Where(r => r.Status is BackupFileStatus.Differs or BackupFileStatus.Failed)
+            .Select(r => r.Status == BackupFileStatus.Differs
+                ? $"{r.Source}: {r.Detail}"
+                : $"{r.Source}: not copied ({r.Detail})").ToArray(),
     };
 
     private SafeFileHandle? OpenExisting(string destination, string target, PinnedDirectories parents)
