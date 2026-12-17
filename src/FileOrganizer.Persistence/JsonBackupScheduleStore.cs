@@ -23,6 +23,9 @@ public sealed class JsonBackupScheduleStore(AppDataPaths paths) : IBackupSchedul
 
     private string FilePath => Path.Combine(paths.DataDirectory, "backup-schedule.json");
 
+    /// <summary>Test hook: runs after the new file is written and before it is swapped in.</summary>
+    internal Action? BeforeSwap { get; init; }
+
     public Task<IReadOnlyDictionary<string, BackupScheduleMark>> LoadAsync(CancellationToken token) =>
         Task.Run<IReadOnlyDictionary<string, BackupScheduleMark>>(() =>
         {
@@ -37,14 +40,23 @@ public sealed class JsonBackupScheduleStore(AppDataPaths paths) : IBackupSchedul
         if (bytes.Length > MaximumBytes) throw new InvalidOperationException("Too many scheduled backup jobs.");
         Directory.CreateDirectory(paths.DataDirectory);
         var temporary = FilePath + $".{Guid.NewGuid():N}.tmp";
-        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        try
         {
-            stream.Write(bytes);
-            stream.Flush(flushToDisk: true);
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            BeforeSwap?.Invoke();
+            token.ThrowIfCancellationRequested();
+            if (File.Exists(FilePath)) File.Replace(temporary, FilePath, FilePath + ".bak", ignoreMetadataErrors: true);
+            else File.Move(temporary, FilePath);
         }
-        token.ThrowIfCancellationRequested();
-        if (File.Exists(FilePath)) File.Replace(temporary, FilePath, FilePath + ".bak", ignoreMetadataErrors: true);
-        else File.Move(temporary, FilePath);
+        finally
+        {
+            // After a successful swap the temporary file no longer exists; otherwise remove it.
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }, token);
 
     private static Dictionary<string, BackupScheduleMark>? TryRead(string path)

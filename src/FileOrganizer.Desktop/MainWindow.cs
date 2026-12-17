@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using FileOrganizer.Application;
 using FileOrganizer.Persistence;
+using Microsoft.Extensions.Logging;
 
 namespace FileOrganizer.Desktop;
 
@@ -131,7 +132,8 @@ internal sealed class MainWindow : Window
             {
                 backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths));
                 // Scheduled jobs run while the window is open; a run missed while it was closed runs once now.
-                scheduler = new BackupScheduler(backups, new JsonBackupScheduleStore(paths));
+                scheduler = new BackupScheduler(backups, new JsonBackupScheduleStore(paths),
+                    logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupScheduler"));
                 backupsView = new BackupsView(backups);
                 backupsHost.Content = backupsView;
                 if (!(options.SmokeTest && options.AutoClose)) scheduler.Start();
