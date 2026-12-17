@@ -8,7 +8,8 @@ namespace FileOrganizer.Desktop;
 /// The Backups page: saved jobs, editing them, and running one job at a time. Closing the window
 /// stops a running backup and waits for it before the profile is released.
 /// </summary>
-internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService runner) : INotifyPropertyChanged, IAsyncDisposable
+internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService runner, IVolumeSource? volumes = null)
+    : INotifyPropertyChanged, IAsyncDisposable
 {
     private readonly Dictionary<string, BackupReport> reports = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<BackupJob> jobs = [];
@@ -92,6 +93,18 @@ internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService 
             Say(ex.Message, problem: true);
             return false;
         }
+        if (draft.StartWhenPluggedIn)
+        {
+            // Register the drive the backup folder is on now, by its volume serial number. If it is not
+            // plugged in, keep an earlier registration for the same folder, or ask for the drive.
+            var volume = volumes is null ? null : MountedVolumes.Containing(volumes.Current(), job.Destination);
+            if (volume is not null) job = job with { Drive = MountedVolumes.DriveFor(volume, job.Destination) };
+            else if (job.Drive is null)
+            {
+                Say("Plug in and unlock the backup drive, then save again, so File Organizer can recognise it.", problem: true);
+                return false;
+            }
+        }
         if (jobs.Any(j => Same(j.Name, job.Name) && !ReferenceEquals(j, saved)))
         {
             Say($"Another job is already called {job.Name}. Choose a different name.", problem: true);
@@ -125,14 +138,27 @@ internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService 
     /// Runs <paramref name="job"/> now, as Run now does, unless another backup is running. Returns
     /// false without running when it cannot start.
     /// </summary>
-    public async Task<bool> RunScheduledAsync(BackupJob job)
+    public Task<bool> RunScheduledAsync(BackupJob job) =>
+        RunAutomaticAsync(job, $"Scheduled backup: {job.Name}. You can keep using the app; Stop ends the backup safely.");
+
+    /// <summary>
+    /// Runs <paramref name="job"/> because something other than Run now started it (a schedule or a
+    /// plugged-in drive), with <paramref name="reason"/> as the page message. Returns false without
+    /// running when another backup is running.
+    /// </summary>
+    public async Task<bool> RunAutomaticAsync(BackupJob job, string reason)
     {
         if (disposed || !isLoaded || isRunning) return false;
-        await RunJobAsync(job, scheduled: true);
+        await RunJobAsync(job, reason);
         return true;
     }
 
-    private Task RunJobAsync(BackupJob job, bool scheduled)
+    private Task RunJobAsync(BackupJob job, bool scheduled) =>
+        RunJobAsync(job, scheduled
+            ? $"Scheduled backup: {job.Name}. You can keep using the app; Stop ends the backup safely."
+            : $"Backing up {job.Name}. You can keep using the app; Stop ends the backup safely.");
+
+    private Task RunJobAsync(BackupJob job, string reason)
     {
         if (disposed || isRunning) return Task.CompletedTask;
         stop = new CancellationTokenSource();
@@ -140,9 +166,7 @@ internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService 
         if (selected is not null && Same(selected.Name, job.Name)) report = null;
         progressText = "Comparing files with the backup…";
         progressFraction = null;
-        Say(scheduled
-            ? $"Scheduled backup: {job.Name}. You can keep using the app; Stop ends the backup safely."
-            : $"Backing up {job.Name}. You can keep using the app; Stop ends the backup safely.");
+        Say(reason);
         Changed(nameof(IsRunning), nameof(CanRun), nameof(CanEdit), nameof(Report), nameof(ProgressText), nameof(ProgressFraction));
         running = RunCoreAsync(job, stop.Token);
         return running;
@@ -162,7 +186,7 @@ internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService 
         try
         {
             var summary = await runner.RunAsync(job, progress, token);
-            var result = BackupReport.From(summary, job.Destination);
+            var result = BackupReport.From(summary, summary.Destination ?? job.Destination);
             reports[job.Name] = result;
             if (selected is not null && Same(selected.Name, job.Name)) report = result;
             Say(string.Empty);

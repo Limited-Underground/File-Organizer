@@ -16,20 +16,88 @@ internal sealed class FilesView : Grid, IDisposable
 {
     private readonly PaneView left;
     private readonly PaneView right;
+    private readonly PaneViewModel leftModel;
+    private readonly PaneViewModel rightModel;
+    private readonly ProgressBar progress = new() { Minimum = 0, Maximum = 1, Height = 6, IsVisible = false };
+    private readonly TextBlock progressText = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    private readonly Button stop = new() { Content = "Stop" };
+    private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    private readonly SelectableTextBlock details = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    private FilesTransferViewModel? transfers;
+    private bool disposed;
 
     public FilesView(PaneViewModel left, PaneViewModel right)
     {
+        leftModel = left;
+        rightModel = right;
         ColumnDefinitions = new ColumnDefinitions("*,*");
+        RowDefinitions = new RowDefinitions("*,Auto");
         ColumnSpacing = 12;
+        RowSpacing = 8;
         this.left = new PaneView(left, "Left");
         this.right = new PaneView(right, "Right");
         Children.Add(this.left);
         Children.Add(this.right);
         Grid.SetColumn(this.right, 1);
+        var status = new StackPanel { Spacing = 6 };
+        var progressRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        progressRow.Children.Add(progressText);
+        progressRow.Children.Add(stop); Grid.SetColumn(stop, 1);
+        status.Children.Add(progress);
+        status.Children.Add(progressRow);
+        status.Children.Add(message);
+        status.Children.Add(details);
+        Children.Add(status);
+        Grid.SetRow(status, 1);
+        Grid.SetColumnSpan(status, 2);
+        AutomationProperties.SetName(progressText, "Copy or move progress");
+        AutomationProperties.SetName(stop, "Stop copying or moving");
+        AutomationProperties.SetName(message, "Copy or move result");
+        AutomationProperties.SetName(details, "Files that need attention");
+        ToolTip.SetTip(stop, "Stops after the current part of the file. Files already finished stay checked and kept.");
+        stop.Click += (_, _) => transfers?.Stop();
+        left.PropertyChanged += (_, _) => Post(RenderTransfers);
+        right.PropertyChanged += (_, _) => Post(RenderTransfers);
+        RenderTransfers();
+    }
+
+    /// <summary>Turns on Copy and Move once the app's services have started.</summary>
+    public void AttachTransfers(FilesTransferViewModel model)
+    {
+        transfers = model;
+        left.SetTransfer(mode => model.TransferAsync(mode, leftModel, rightModel), () => model.CanTransfer(leftModel, rightModel));
+        right.SetTransfer(mode => model.TransferAsync(mode, rightModel, leftModel), () => model.CanTransfer(rightModel, leftModel));
+        model.PropertyChanged += (_, _) => Post(RenderTransfers);
+        RenderTransfers();
+    }
+
+    private static void Post(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) action();
+        else Dispatcher.UIThread.Post(action);
+    }
+
+    private void RenderTransfers()
+    {
+        if (disposed) return;
+        left.RenderTransfer();
+        right.RenderTransfer();
+        var model = transfers;
+        progress.IsVisible = model?.IsRunning == true;
+        progress.IsIndeterminate = model?.ProgressFraction is null;
+        progress.Value = model?.ProgressFraction ?? 0;
+        progressText.Text = model?.ProgressText ?? string.Empty;
+        stop.IsVisible = model?.IsRunning == true;
+        message.Text = model?.Message ?? string.Empty;
+        message.IsVisible = message.Text.Length > 0;
+        message.Foreground = model?.MessageIsProblem == true ? Brushes.LightSalmon : Brushes.WhiteSmoke;
+        details.Text = model is null ? string.Empty : string.Join(Environment.NewLine, model.Details);
+        details.IsVisible = details.Text.Length > 0;
     }
 
     public void Dispose()
     {
+        disposed = true;
         left.Dispose();
         right.Dispose();
     }
@@ -45,6 +113,10 @@ internal sealed class FilesView : Grid, IDisposable
         private readonly Button refresh = new() { Content = "Refresh" };
         private readonly Button cancel = new() { Content = "Cancel" };
         private readonly Button open = new() { Content = "Open folder" };
+        private readonly Button copyOut = new() { Content = "Copy to other pane", IsEnabled = false };
+        private readonly Button moveOut = new() { Content = "Move to other pane", IsEnabled = false };
+        private Func<OperationMode, Task>? transfer;
+        private Func<bool>? canTransfer;
         private readonly ComboBox sort = new() { ItemsSource = new[] { "Name", "Size", "Modified" } };
         private readonly ComboBox direction = new() { ItemsSource = new[] { "Ascending", "Descending" } };
         private readonly ListBox rows = new() { SelectionMode = SelectionMode.Multiple };
@@ -82,7 +154,7 @@ internal sealed class FilesView : Grid, IDisposable
             }
 
             var listingTools = new WrapPanel();
-            foreach (var control in new Control[] { sort, direction, open })
+            foreach (var control in new Control[] { sort, direction, open, copyOut, moveOut })
             {
                 control.Margin = new Thickness(0, 0, 6, 4);
                 listingTools.Children.Add(control);
@@ -97,6 +169,12 @@ internal sealed class FilesView : Grid, IDisposable
             AutomationProperties.SetName(address, $"{side} pane folder path");
             AutomationProperties.SetName(go, $"{side} pane go to path");
             AutomationProperties.SetName(open, $"{side} pane open selected folder");
+            AutomationProperties.SetName(copyOut, $"{side} pane copy selected files to the other pane");
+            AutomationProperties.SetName(moveOut, $"{side} pane move selected files to the other pane");
+            ToolTip.SetTip(copyOut, "Copies the selected files into the folder shown in the other pane. Every copy is checked against the original.");
+            ToolTip.SetTip(moveOut, "Moves the selected files into the folder shown in the other pane. Each original is kept in a hidden .file-organizer-retained folder.");
+            copyOut.Click += async (_, _) => { if (!disposed && transfer is not null) await transfer(OperationMode.Copy); };
+            moveOut.Click += async (_, _) => { if (!disposed && transfer is not null) await transfer(OperationMode.Move); };
             AutomationProperties.SetName(sort, $"{side} pane sort column");
             AutomationProperties.SetName(direction, $"{side} pane sort order");
             AutomationProperties.SetName(rows, $"{side} pane folder entries");
@@ -217,6 +295,19 @@ internal sealed class FilesView : Grid, IDisposable
         {
             if (Dispatcher.UIThread.CheckAccess()) Render();
             else Dispatcher.UIThread.Post(Render);
+        }
+
+        public void SetTransfer(Func<OperationMode, Task> run, Func<bool> can)
+        {
+            transfer = run;
+            canTransfer = can;
+            RenderTransfer();
+        }
+
+        public void RenderTransfer()
+        {
+            if (disposed) return;
+            copyOut.IsEnabled = moveOut.IsEnabled = canTransfer?.Invoke() == true;
         }
 
         private void Render()

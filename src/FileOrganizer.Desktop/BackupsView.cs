@@ -42,6 +42,8 @@ internal sealed class BackupsView : Grid, IDisposable
     private readonly ComboBox day = new() { ItemsSource = Days.Select(d => d.ToString()).ToArray(), SelectedIndex = 0, MinWidth = 140 };
     private readonly TimePicker time = new() { MinuteIncrement = 5, SelectedTime = new TimeSpan(2, 0, 0) };
     private readonly TextBlock nextRun = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    private readonly CheckBox startWhenPluggedIn = new() { Content = "Start this backup when its backup drive is plugged in" };
+    private readonly TextBlock registeredDrive = new() { TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = Brushes.LightGray };
     private readonly Button save = new() { Content = "Save job" };
     private readonly Button run = new() { Content = "Run now", Classes = { "accent" } };
     private readonly Button stop = new() { Content = "Stop" };
@@ -105,6 +107,8 @@ internal sealed class BackupsView : Grid, IDisposable
         destinationRow.Children.Add(destination);
         destinationRow.Children.Add(chooseDestination); SetColumn(chooseDestination, 1);
         form.Children.Add(destinationRow);
+        form.Children.Add(startWhenPluggedIn);
+        form.Children.Add(registeredDrive);
         form.Children.Add(new TextBlock
         {
             Text = "Each folder is copied into its own folder there. Nothing at the backup is ever deleted.",
@@ -150,6 +154,9 @@ internal sealed class BackupsView : Grid, IDisposable
         AutomationProperties.SetName(chooseDestination, "Choose the folder to back up to");
         AutomationProperties.SetName(onChanged, "When a file has changed since the last backup");
         AutomationProperties.SetName(frequency, "When to run");
+        AutomationProperties.SetName(startWhenPluggedIn, "Start this backup when its backup drive is plugged in");
+        AutomationProperties.SetName(registeredDrive, "Registered backup drive");
+        startWhenPluggedIn.IsCheckedChanged += (_, _) => Render();
         AutomationProperties.SetName(day, "Day of the week");
         AutomationProperties.SetName(time, "Time of day");
         AutomationProperties.SetName(nextRun, "Next scheduled backup");
@@ -209,7 +216,7 @@ internal sealed class BackupsView : Grid, IDisposable
     }
 
     private BackupJobDraft Draft() => new(name.Text ?? string.Empty, folders.ToArray(), destination.Text ?? string.Empty,
-        onChanged.SelectedIndex != 1, skipBuild.IsChecked == true, ScheduleDraft());
+        onChanged.SelectedIndex != 1, skipBuild.IsChecked == true, ScheduleDraft(), startWhenPluggedIn.IsChecked == true);
 
     private BackupSchedule ScheduleDraft()
     {
@@ -230,7 +237,8 @@ internal sealed class BackupsView : Grid, IDisposable
         return saved.Name != draft.Name.Trim() || saved.Destination != draft.Destination.Trim() ||
             saved.KeepOlderCopies != draft.KeepOlderCopies || saved.SkipBuildOutput != draft.SkipBuildOutput ||
             !saved.Folders.SequenceEqual(draft.Folders) ||
-            BackupScheduling.Key(saved.Schedule) != BackupScheduling.Key(draft.Schedule);
+            BackupScheduling.Key(saved.Schedule) != BackupScheduling.Key(draft.Schedule) ||
+            saved.StartWhenPluggedIn != draft.StartWhenPluggedIn;
     }
 
     private async Task<bool> SaveAsync()
@@ -252,6 +260,7 @@ internal sealed class BackupsView : Grid, IDisposable
         destination.Text = draft.Destination;
         onChanged.SelectedIndex = draft.KeepOlderCopies ? 0 : 1;
         skipBuild.IsChecked = draft.SkipBuildOutput;
+        startWhenPluggedIn.IsChecked = draft.StartWhenPluggedIn;
         var schedule = draft.Schedule ?? new BackupSchedule(BackupFrequency.Manual);
         frequency.SelectedIndex = schedule.Frequency switch { BackupFrequency.Daily => 1, BackupFrequency.Weekly => 2, _ => 0 };
         if (schedule.Frequency != BackupFrequency.Manual) time.SelectedTime = schedule.At.ToTimeSpan();
@@ -294,7 +303,7 @@ internal sealed class BackupsView : Grid, IDisposable
             if (!ReferenceEquals(jobList.SelectedItem, model.SelectedJob)) jobList.SelectedItem = model.SelectedJob;
             var editable = model.CanEdit;
             jobList.IsEnabled = editable;
-            foreach (var control in new Control[] { newJob, name, folderList, addFolder, destination, chooseDestination, onChanged, skipBuild, frequency, day, time, save })
+            foreach (var control in new Control[] { newJob, name, folderList, addFolder, destination, chooseDestination, onChanged, skipBuild, frequency, day, time, startWhenPluggedIn, save })
                 control.IsEnabled = editable;
             deleteJob.IsEnabled = editable && editing is not null;
             removeFolder.IsEnabled = editable && folderList.SelectedItem is not null;
@@ -309,6 +318,12 @@ internal sealed class BackupsView : Grid, IDisposable
                     + (at <= DateTime.Now ? " (due now)." : ".")
                 : string.Empty;
             nextRun.IsVisible = nextRun.Text.Length > 0;
+            registeredDrive.Text = startWhenPluggedIn.IsChecked != true ? string.Empty
+                : model.SelectedJob?.Drive is { } drive && editing is not null
+                    ? $"Registered drive: {(drive.Label.Length > 0 ? drive.Label + ", " : string.Empty)}serial {drive.DisplaySerial}. " +
+                      "It is recognised under any drive letter. Unlock it in Windows when you plug it in; the backup then starts while File Organizer is open."
+                    : "When you save, the drive this backup folder is on is registered. Plug it in and unlock it first.";
+            registeredDrive.IsVisible = registeredDrive.Text.Length > 0;
             progress.IsVisible = model.IsRunning;
             progress.IsIndeterminate = model.ProgressFraction is null;
             progress.Value = model.ProgressFraction ?? 0;
