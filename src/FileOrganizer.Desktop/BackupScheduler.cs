@@ -1,4 +1,5 @@
 using FileOrganizer.Application;
+using Microsoft.Extensions.Logging;
 
 namespace FileOrganizer.Desktop;
 
@@ -8,12 +9,14 @@ namespace FileOrganizer.Desktop;
 /// the same path as Run now. A scheduled time is marked as used before its run starts, so a crash
 /// during a run never makes the app start the same backup again and again.
 /// </summary>
-internal sealed class BackupScheduler(BackupsViewModel model, IBackupScheduleStore store, TimeProvider? clock = null, TimeSpan? interval = null)
+internal sealed class BackupScheduler(BackupsViewModel model, IBackupScheduleStore store, TimeProvider? clock = null, TimeSpan? interval = null,
+    ILogger? logger = null)
     : IAsyncDisposable
 {
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     private readonly TimeSpan every = interval ?? TimeSpan.FromSeconds(30);
     private readonly CancellationTokenSource stop = new();
+    private static readonly EventId CheckFailed = new(2001, "backup.schedule.check_failed");
     private IReadOnlyDictionary<string, BackupScheduleMark>? marks;
     private Task loop = Task.CompletedTask;
 
@@ -25,9 +28,11 @@ internal sealed class BackupScheduler(BackupsViewModel model, IBackupScheduleSto
         {
             try { await CheckAsync(stop.Token); }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception ex)
             {
-                // The page reports job problems itself; a scheduler hiccup waits for the next check.
+                // Any failure waits for the next check, so one bad check never ends scheduling.
+                // The log records only the event and the exception type, never paths or messages.
+                logger?.LogError(CheckFailed, ex, "A scheduled backup check failed.");
             }
             try { await Task.Delay(every, time, stop.Token); }
             catch (OperationCanceledException) { return; }

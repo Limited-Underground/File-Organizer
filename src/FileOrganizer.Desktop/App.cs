@@ -48,6 +48,7 @@ internal sealed class DesktopRuntime : IAsyncDisposable
     private readonly TimeSpan shutdownDeadline;
     public BootstrapWorker Worker { get; }
     public InventoryViewModel Inventory { get; }
+    public ILoggerFactory Loggers => host.Services.GetRequiredService<ILoggerFactory>();
 
     public DesktopRuntime(AppDataPaths paths, IApplicationStore? store = null, TimeSpan? shutdownTimeout = null)
     {

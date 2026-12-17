@@ -2,6 +2,7 @@ using System.Globalization;
 using FileOrganizer.Application;
 using FileOrganizer.Desktop;
 using FileOrganizer.Persistence;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace FileOrganizer.Tests;
@@ -173,6 +174,75 @@ public sealed class BackupScheduleTests
         Assert.DoesNotContain("Manual", marks.Saved.Keys);
     }
 
+    [Fact]
+    public async Task ASaveCancelledBeforeTheSwapLeavesNoTemporaryFileAndKeepsTheOldMarks()
+    {
+        var paths = new AppDataPaths(Path.Combine(new TestWorkspace().Root, "profile"));
+        var first = new Dictionary<string, BackupScheduleMark> { ["USB"] = new("Daily|02:00|", Local(15, 2)) };
+        await new JsonBackupScheduleStore(paths).SaveAsync(first, CancellationToken.None);
+        using var cancel = new CancellationTokenSource();
+        var store = new JsonBackupScheduleStore(paths) { BeforeSwap = cancel.Cancel };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.SaveAsync(
+            new Dictionary<string, BackupScheduleMark> { ["USB"] = new("Daily|02:00|", Local(16, 2)) }, cancel.Token));
+
+        Assert.Empty(Directory.GetFiles(paths.DataDirectory, "*.tmp"));
+        Assert.Equal(Local(15, 2), (await new JsonBackupScheduleStore(paths).LoadAsync(CancellationToken.None))["USB"].Since);
+    }
+
+    [Fact]
+    public async Task AFailedSwapAlsoLeavesNoTemporaryFile()
+    {
+        var paths = new AppDataPaths(Path.Combine(new TestWorkspace().Root, "profile"));
+        Directory.CreateDirectory(Path.Combine(paths.DataDirectory, "backup-schedule.json"));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => new JsonBackupScheduleStore(paths).SaveAsync(
+            new Dictionary<string, BackupScheduleMark> { ["USB"] = new("Daily|02:00|", Local(16, 2)) }, CancellationToken.None));
+
+        Assert.Empty(Directory.GetFiles(paths.DataDirectory, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task TheSchedulerLogsAnUnexpectedErrorAndKeepsCheckingSoTheNextRunStillHappens()
+    {
+        var job = Job("USB", DailyAtTwo);
+        var events = new List<string>();
+        var marks = new MemoryMarks(events, new Dictionary<string, BackupScheduleMark> { ["USB"] = new(BackupScheduling.Key(DailyAtTwo), Local(10, 2)) })
+        {
+            FailNextSave = new NotSupportedException("unexpected"),
+        };
+        var runner = new FakeRunner(events);
+        var logger = new ListLogger();
+        await using var model = new BackupsViewModel(new MemoryJobs(job), runner);
+        await using var scheduler = new BackupScheduler(model, marks, new FixedClock(Local(16, 9)), TimeSpan.FromMilliseconds(50), logger);
+
+        scheduler.Start();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!Contains(events, "run USB") && clock.Elapsed < Deadline) await Task.Delay(20);
+
+        Assert.Contains("run USB", Snapshot(events));
+        var (id, error) = Assert.Single(logger.Entries);
+        Assert.Equal(2001, id.Id);
+        Assert.IsType<NotSupportedException>(error);
+    }
+
+    private static bool Contains(List<string> events, string item) { lock (events) return events.Contains(item); }
+
+    private static string[] Snapshot(List<string> events) { lock (events) return [.. events]; }
+
+    private sealed class ListLogger : ILogger
+    {
+        private readonly List<(EventId, Exception?)> entries = [];
+        public IReadOnlyList<(EventId Id, Exception? Error)> Entries { get { lock (entries) return [.. entries]; } }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (entries) entries.Add((eventId, exception));
+        }
+    }
+
     private static BackupRunSummary Summary() =>
         new("USB", "20261216-090000", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, []);
 
@@ -192,8 +262,15 @@ public sealed class BackupScheduleTests
         public IReadOnlyDictionary<string, BackupScheduleMark> Saved { get; private set; } = initial;
         public Task<IReadOnlyDictionary<string, BackupScheduleMark>> LoadAsync(CancellationToken token) => Task.FromResult(Saved);
 
+        public Exception? FailNextSave { get; set; }
+
         public Task SaveAsync(IReadOnlyDictionary<string, BackupScheduleMark> marks, CancellationToken token)
         {
+            if (FailNextSave is { } failure)
+            {
+                FailNextSave = null;
+                return Task.FromException(failure);
+            }
             lock (events) events.Add("save");
             Saved = new Dictionary<string, BackupScheduleMark>(marks);
             return Task.CompletedTask;
