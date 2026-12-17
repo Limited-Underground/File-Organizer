@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -32,6 +33,15 @@ internal sealed class BackupsView : Grid, IDisposable
     private readonly Button chooseDestination = new() { Content = "Choose…" };
     private readonly ComboBox onChanged = new() { ItemsSource = new[] { KeepOlder, LeaveAlone }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly CheckBox skipBuild = new() { Content = "Skip build output, caches and Git folders (bin, obj, node__modules, .git and similar)", IsChecked = true };
+    private static readonly DayOfWeek[] Days =
+        [DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday];
+    private readonly ComboBox frequency = new()
+    {
+        ItemsSource = new[] { "Only when I press Run now", "Every day", "Every week" }, SelectedIndex = 0, MinWidth = 220,
+    };
+    private readonly ComboBox day = new() { ItemsSource = Days.Select(d => d.ToString()).ToArray(), SelectedIndex = 0, MinWidth = 140 };
+    private readonly TimePicker time = new() { MinuteIncrement = 5, SelectedTime = new TimeSpan(2, 0, 0) };
+    private readonly TextBlock nextRun = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     private readonly Button save = new() { Content = "Save job" };
     private readonly Button run = new() { Content = "Run now", Classes = { "accent" } };
     private readonly Button stop = new() { Content = "Stop" };
@@ -65,7 +75,8 @@ internal sealed class BackupsView : Grid, IDisposable
                 new TextBlock { Text = job.Name, TextTrimming = TextTrimming.CharacterEllipsis },
                 new TextBlock
                 {
-                    Text = $"{job.Sources.Count} {(job.Sources.Count == 1 ? "folder" : "folders")} → {job.Destination}",
+                    Text = $"{job.Sources.Count} {(job.Sources.Count == 1 ? "folder" : "folders")} → {job.Destination}" +
+                        (job.Schedule is { Frequency: not BackupFrequency.Manual } ? " · " + BackupScheduling.Describe(job.Schedule) : string.Empty),
                     FontSize = 11, Foreground = Brushes.LightGray, TextTrimming = TextTrimming.CharacterEllipsis,
                 },
             },
@@ -102,12 +113,20 @@ internal sealed class BackupsView : Grid, IDisposable
         form.Children.Add(Label("When a file has changed since the last backup"));
         form.Children.Add(onChanged);
         form.Children.Add(skipBuild);
+        form.Children.Add(Label("When to run"));
+        form.Children.Add(Row(frequency, day, time));
+        form.Children.Add(new TextBlock
+        {
+            Text = "Scheduled backups run while File Organizer is open. If it was closed at that time, the backup runs once when you next open it.",
+            FontSize = 11, Foreground = Brushes.LightGray, TextWrapping = TextWrapping.Wrap,
+        });
         form.Children.Add(Row(save));
 
         var runPanel = new StackPanel { Spacing = 8 };
         runPanel.Children.Add(Row(run, stop, openDestination));
         runPanel.Children.Add(progress);
         runPanel.Children.Add(progressText);
+        runPanel.Children.Add(nextRun);
         runPanel.Children.Add(message);
         var report = new StackPanel { Spacing = 6 };
         report.Children.Add(headline);
@@ -130,6 +149,11 @@ internal sealed class BackupsView : Grid, IDisposable
         AutomationProperties.SetName(destination, "Back up to");
         AutomationProperties.SetName(chooseDestination, "Choose the folder to back up to");
         AutomationProperties.SetName(onChanged, "When a file has changed since the last backup");
+        AutomationProperties.SetName(frequency, "When to run");
+        AutomationProperties.SetName(day, "Day of the week");
+        AutomationProperties.SetName(time, "Time of day");
+        AutomationProperties.SetName(nextRun, "Next scheduled backup");
+        frequency.SelectionChanged += (_, _) => Render();
         AutomationProperties.SetName(progressText, "Backup progress");
         AutomationProperties.SetName(message, "Backup message");
         AutomationProperties.SetName(headline, "Backup result");
@@ -185,7 +209,18 @@ internal sealed class BackupsView : Grid, IDisposable
     }
 
     private BackupJobDraft Draft() => new(name.Text ?? string.Empty, folders.ToArray(), destination.Text ?? string.Empty,
-        onChanged.SelectedIndex != 1, skipBuild.IsChecked == true);
+        onChanged.SelectedIndex != 1, skipBuild.IsChecked == true, ScheduleDraft());
+
+    private BackupSchedule ScheduleDraft()
+    {
+        var at = TimeOnly.FromTimeSpan(time.SelectedTime ?? new TimeSpan(2, 0, 0));
+        return frequency.SelectedIndex switch
+        {
+            1 => new BackupSchedule(BackupFrequency.Daily, at),
+            2 => new BackupSchedule(BackupFrequency.Weekly, at, Days[Math.Max(0, day.SelectedIndex)]),
+            _ => new BackupSchedule(BackupFrequency.Manual),
+        };
+    }
 
     private bool IsDirty()
     {
@@ -194,7 +229,8 @@ internal sealed class BackupsView : Grid, IDisposable
         var draft = Draft();
         return saved.Name != draft.Name.Trim() || saved.Destination != draft.Destination.Trim() ||
             saved.KeepOlderCopies != draft.KeepOlderCopies || saved.SkipBuildOutput != draft.SkipBuildOutput ||
-            !saved.Folders.SequenceEqual(draft.Folders);
+            !saved.Folders.SequenceEqual(draft.Folders) ||
+            BackupScheduling.Key(saved.Schedule) != BackupScheduling.Key(draft.Schedule);
     }
 
     private async Task<bool> SaveAsync()
@@ -216,6 +252,10 @@ internal sealed class BackupsView : Grid, IDisposable
         destination.Text = draft.Destination;
         onChanged.SelectedIndex = draft.KeepOlderCopies ? 0 : 1;
         skipBuild.IsChecked = draft.SkipBuildOutput;
+        var schedule = draft.Schedule ?? new BackupSchedule(BackupFrequency.Manual);
+        frequency.SelectedIndex = schedule.Frequency switch { BackupFrequency.Daily => 1, BackupFrequency.Weekly => 2, _ => 0 };
+        if (schedule.Frequency != BackupFrequency.Manual) time.SelectedTime = schedule.At.ToTimeSpan();
+        day.SelectedIndex = Math.Max(0, Array.IndexOf(Days, schedule.Day ?? DayOfWeek.Monday));
         Render();
     }
 
@@ -254,13 +294,21 @@ internal sealed class BackupsView : Grid, IDisposable
             if (!ReferenceEquals(jobList.SelectedItem, model.SelectedJob)) jobList.SelectedItem = model.SelectedJob;
             var editable = model.CanEdit;
             jobList.IsEnabled = editable;
-            foreach (var control in new Control[] { newJob, name, folderList, addFolder, destination, chooseDestination, onChanged, skipBuild, save })
+            foreach (var control in new Control[] { newJob, name, folderList, addFolder, destination, chooseDestination, onChanged, skipBuild, frequency, day, time, save })
                 control.IsEnabled = editable;
             deleteJob.IsEnabled = editable && editing is not null;
             removeFolder.IsEnabled = editable && folderList.SelectedItem is not null;
             run.IsEnabled = editable && (model.SelectedJob is not null || editing is null);
             stop.IsEnabled = model.IsRunning;
             openDestination.IsEnabled = !string.IsNullOrWhiteSpace(model.SelectedJob?.Destination);
+            day.IsVisible = frequency.SelectedIndex == 2;
+            time.IsVisible = frequency.SelectedIndex != 0;
+            var next = model.SelectedJob is { } job ? model.NextScheduledRun(job, DateTimeOffset.Now) : null;
+            nextRun.Text = next is { } at
+                ? $"{BackupScheduling.Describe(model.SelectedJob!.Schedule)}. Next: {at.ToString("dddd d MMMM", CultureInfo.CurrentCulture)} at {at.ToString("t", CultureInfo.CurrentCulture)}"
+                    + (at <= DateTime.Now ? " (due now)." : ".")
+                : string.Empty;
+            nextRun.IsVisible = nextRun.Text.Length > 0;
             progress.IsVisible = model.IsRunning;
             progress.IsIndeterminate = model.ProgressFraction is null;
             progress.Value = model.ProgressFraction ?? 0;

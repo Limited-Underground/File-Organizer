@@ -28,6 +28,7 @@ internal sealed class MainWindow : Window
     private InventoryView? inventoryView;
     private BackupsViewModel? backups;
     private BackupsView? backupsView;
+    private BackupScheduler? scheduler;
     private DesktopRuntime? runtime;
     private AppDataPaths? paths;
     private StoreState? storeState;
@@ -129,8 +130,11 @@ internal sealed class MainWindow : Window
             if (OperatingSystem.IsWindows())
             {
                 backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths));
+                // Scheduled jobs run while the window is open; a run missed while it was closed runs once now.
+                scheduler = new BackupScheduler(backups, new JsonBackupScheduleStore(paths));
                 backupsView = new BackupsView(backups);
                 backupsHost.Content = backupsView;
+                if (!(options.SmokeTest && options.AutoClose)) scheduler.Start();
             }
             status.Text = $"Ready · Database schema {storeState.SchemaVersion} · Successful startup {storeState.StartupCount}\nBackground host is running. Closing the window cancels and joins it.";
             if (options.SmokeTest && options.AutoClose)
@@ -177,7 +181,10 @@ internal sealed class MainWindow : Window
         var backupRunning = backups?.IsRunning == true;
         var stopPanes = Task.WhenAll(leftPane.StopAsync(), rightPane.StopAsync());
         // A running backup stops after its current file and must finish before the profile is released.
-        var stopBackups = backups?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+        // Stop the scheduler and the backup together: the scheduler waits for a run it started.
+        var stopBackups = Task.WhenAll(
+            scheduler?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+            backups?.DisposeAsync().AsTask() ?? Task.CompletedTask);
         closing.Cancel();
         inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = pageBody.IsVisible = false;
         statusPanel.IsVisible = true;

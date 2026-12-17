@@ -23,6 +23,7 @@ internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService 
     private string progressText = string.Empty;
     private double? progressFraction;
     private BackupReport? report;
+    private IReadOnlyDictionary<string, BackupScheduleMark> scheduleMarks = new Dictionary<string, BackupScheduleMark>();
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -41,6 +42,16 @@ internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService 
 
     /// <summary>The last report for the selected job in this session, if it ran.</summary>
     public BackupReport? Report => report;
+
+    /// <summary>The scheduler's marks, used to show each job's next scheduled run.</summary>
+    public IReadOnlyDictionary<string, BackupScheduleMark> ScheduleMarks
+    {
+        get => scheduleMarks;
+        set { scheduleMarks = value; Changed(nameof(ScheduleMarks)); }
+    }
+
+    /// <summary>The next scheduled start of <paramref name="job"/> in local time, or null if it only runs on demand.</summary>
+    public DateTime? NextScheduledRun(BackupJob job, DateTimeOffset now) => BackupScheduling.NextRun(job, scheduleMarks, now);
 
     public async Task LoadAsync(CancellationToken token = default)
     {
@@ -108,16 +119,30 @@ internal sealed class BackupsViewModel(IBackupJobStore store, IBackupRunService 
     }
 
     /// <summary>Runs the selected job. Returns when the run has finished or stopped.</summary>
-    public Task RunSelectedAsync()
+    public Task RunSelectedAsync() => !CanRun ? Task.CompletedTask : RunJobAsync(selected!, scheduled: false);
+
+    /// <summary>
+    /// Runs <paramref name="job"/> now, as Run now does, unless another backup is running. Returns
+    /// false without running when it cannot start.
+    /// </summary>
+    public async Task<bool> RunScheduledAsync(BackupJob job)
     {
-        if (!CanRun || disposed) return Task.CompletedTask;
-        var job = selected!;
+        if (disposed || !isLoaded || isRunning) return false;
+        await RunJobAsync(job, scheduled: true);
+        return true;
+    }
+
+    private Task RunJobAsync(BackupJob job, bool scheduled)
+    {
+        if (disposed || isRunning) return Task.CompletedTask;
         stop = new CancellationTokenSource();
         isRunning = true;
-        report = null;
+        if (selected is not null && Same(selected.Name, job.Name)) report = null;
         progressText = "Comparing files with the backup…";
         progressFraction = null;
-        Say($"Backing up {job.Name}. You can keep using the app; Stop ends the backup safely.");
+        Say(scheduled
+            ? $"Scheduled backup: {job.Name}. You can keep using the app; Stop ends the backup safely."
+            : $"Backing up {job.Name}. You can keep using the app; Stop ends the backup safely.");
         Changed(nameof(IsRunning), nameof(CanRun), nameof(CanEdit), nameof(Report), nameof(ProgressText), nameof(ProgressFraction));
         running = RunCoreAsync(job, stop.Token);
         return running;
