@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using FileOrganizer.Application;
+using FileOrganizer.Engines;
 using FileOrganizer.Persistence;
 using Microsoft.Extensions.Logging;
 
@@ -30,6 +31,7 @@ internal sealed class MainWindow : Window
     private BackupsViewModel? backups;
     private BackupsView? backupsView;
     private BackupScheduler? scheduler;
+    private BackupDriveWatcher? driveWatcher;
     private DesktopRuntime? runtime;
     private AppDataPaths? paths;
     private StoreState? storeState;
@@ -130,13 +132,21 @@ internal sealed class MainWindow : Window
             inventoryHost.Content = inventoryView;
             if (OperatingSystem.IsWindows())
             {
-                backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths));
+                var volumes = new WindowsVolumeSource();
+                backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths, volumes), volumes);
                 // Scheduled jobs run while the window is open; a run missed while it was closed runs once now.
                 scheduler = new BackupScheduler(backups, new JsonBackupScheduleStore(paths),
                     logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupScheduler"));
                 backupsView = new BackupsView(backups);
                 backupsHost.Content = backupsView;
-                if (!(options.SmokeTest && options.AutoClose)) scheduler.Start();
+                // A registered backup drive starts its job when it is plugged in (and unlocked) while the window is open.
+                driveWatcher = new BackupDriveWatcher(backups, volumes,
+                    logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupDriveWatcher"));
+                if (!(options.SmokeTest && options.AutoClose))
+                {
+                    scheduler.Start();
+                    driveWatcher.Start();
+                }
             }
             status.Text = $"Ready · Database schema {storeState.SchemaVersion} · Successful startup {storeState.StartupCount}\nBackground host is running. Closing the window cancels and joins it.";
             if (options.SmokeTest && options.AutoClose)
@@ -186,6 +196,7 @@ internal sealed class MainWindow : Window
         // Stop the scheduler and the backup together: the scheduler waits for a run it started.
         var stopBackups = Task.WhenAll(
             scheduler?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+            driveWatcher?.DisposeAsync().AsTask() ?? Task.CompletedTask,
             backups?.DisposeAsync().AsTask() ?? Task.CompletedTask);
         closing.Cancel();
         inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = pageBody.IsVisible = false;

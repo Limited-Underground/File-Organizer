@@ -18,13 +18,24 @@ internal interface IBackupRunService
 /// tests use. Each run builds a queue whose file scope is exactly the job's folders.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class QueueBackupRunService(AppDataPaths paths) : IBackupRunService
+internal sealed class QueueBackupRunService(AppDataPaths paths, IVolumeSource? volumes = null) : IBackupRunService
 {
+    private readonly IVolumeSource drives = volumes ?? new WindowsVolumeSource();
+
     public async Task<BackupRunSummary> RunAsync(BackupJob job, IProgress<BackupRunProgress> progress, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(job);
         job.Validate();
         var started = DateTimeOffset.UtcNow;
+        if (job.Drive is { } registered)
+        {
+            // The registered drive may have another letter today; find it by its volume serial number.
+            var volume = drives.Current().FirstOrDefault(v => v.Serial.Equals(registered.Serial, StringComparison.OrdinalIgnoreCase));
+            if (volume is null)
+                return Unavailable(job, started,
+                    $"The backup drive {Name(registered)} is not plugged in, or not unlocked yet. Plug it in, unlock it, then run again.");
+            job = job.OnDrive(volume.Root);
+        }
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(job.Destination));
         if (!Directory.Exists(destination))
             return Unavailable(job, started, $"Backup folder not found: {destination}. If it is on a USB drive, plug it in and unlock it, then run again.");
@@ -45,10 +56,13 @@ internal sealed class QueueBackupRunService(AppDataPaths paths) : IBackupRunServ
         try
         {
             progress.Report(new BackupRunProgress(0, 0, null));
-            return await new BackupRunner(queue).RunAsync(job, token: token).ConfigureAwait(false);
+            return await new BackupRunner(queue).RunAsync(job, token: token).ConfigureAwait(false) with { Destination = job.Destination };
         }
         finally { queue.ItemChanged -= tracker.OnItemChanged; }
     }
+
+    private static string Name(BackupDrive drive) =>
+        drive.Label.Length > 0 ? $"\"{drive.Label}\" ({drive.DisplaySerial})" : drive.DisplaySerial;
 
     private static BackupRunSummary Unavailable(BackupJob job, DateTimeOffset started, string problem) =>
         new(job.Name, started.ToLocalTime().ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture),

@@ -17,6 +17,29 @@ public enum BackupFrequency { Manual, Daily, Weekly }
 /// <summary>When a job should run. Starting it at that time is the background worker's job (FO-014).</summary>
 public sealed record BackupSchedule(BackupFrequency Frequency, TimeOnly At = default, DayOfWeek? Day = null);
 
+/// <summary>
+/// The backup drive a job is registered to. A drive is recognised by its volume serial number, not its
+/// drive letter, so the job finds it under whatever letter Windows gives it. <see cref="Folder"/> is
+/// the backup folder on that drive, relative to its root ("" for the root itself).
+/// </summary>
+public sealed record BackupDrive(string Serial, string Label, string Folder)
+{
+    public void Validate()
+    {
+        if (Serial is not { Length: 8 } || !Serial.All(char.IsAsciiHexDigit))
+            throw new ArgumentException("The registered backup drive has an invalid serial number.");
+        if (Label is null || Label.Length > 64 || Label.Any(char.IsControl))
+            throw new ArgumentException("The registered backup drive has an invalid name.");
+        if (Folder is null || Folder.Length > 240 || Path.IsPathRooted(Folder) || Folder.Contains(':') ||
+            Folder.Split('\\', '/').Any(part => part is "." or ".."))
+            throw new ArgumentException("The backup folder on the registered drive is invalid.");
+    }
+
+    /// <summary>The serial in the form Windows shows it, for example 1A2B-3C4D. Not saved.</summary>
+    [JsonIgnore]
+    public string DisplaySerial => Serial.Length == 8 ? Serial[..4] + "-" + Serial[4..] : Serial;
+}
+
 /// <summary>One folder to back up. Its files go to &lt;destination&gt;\&lt;Name&gt;\...</summary>
 public sealed record BackupSource(string Name, string Folder, IReadOnlyList<string>? ExcludeTopFolders = null);
 
@@ -32,6 +55,17 @@ public sealed record BackupJob(
     /// <summary>Allow files matching the built-in key and credential names. Explicit job exclusions still apply.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IncludePrivateFiles { get; init; }
+
+    /// <summary>
+    /// The registered backup drive, or null. When set, the job starts when this drive is plugged in
+    /// and readable, and every run backs up to <see cref="BackupDrive.Folder"/> on that drive.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BackupDrive? Drive { get; init; }
+
+    /// <summary>This job pointed at its registered drive mounted at <paramref name="root"/>.</summary>
+    public BackupJob OnDrive(string root) =>
+        Drive is null ? this : this with { Destination = Path.Combine(root, Drive.Folder) };
 
     /// <summary>Common identity and key store names excluded by default before opening file contents.</summary>
     public static IReadOnlyList<string> KeyFilePatterns { get; } =
@@ -57,6 +91,7 @@ public sealed record BackupJob(
         if (!ValidName(Name)) throw new ArgumentException("Give the job a short name (letters, digits, space, - or _).");
         if (Sources is not { Count: > 0 }) throw new ArgumentException("Add at least one folder to back up.");
         if (!Enum.IsDefined(OnChanged)) throw new ArgumentException("Unknown changed-file rule.");
+        Drive?.Validate();
         var destination = FullFolder(Destination, "destination");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var source in Sources)
@@ -125,6 +160,9 @@ public sealed record BackupRunSummary(
 
     /// <summary>One line per file that failed or differs from its backup copy, naming the source file and the reason.</summary>
     public IReadOnlyList<string> FileProblems { get; init; } = [];
+
+    /// <summary>The backup folder this run used, when the caller recorded it (a registered drive may change letter).</summary>
+    public string? Destination { get; init; }
 
     /// <summary>0 when every included file was copied and verified or matched by SHA-256. Any difference or failure returns 1.</summary>
     public int ExitCode => Differs + Failed + Problems.Count == 0 ? 0 : 1;

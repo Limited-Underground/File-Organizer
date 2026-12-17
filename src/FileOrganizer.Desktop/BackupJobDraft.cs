@@ -13,7 +13,8 @@ internal sealed record BackupJobDraft(
     string Destination,
     bool KeepOlderCopies = true,
     bool SkipBuildOutput = true,
-    BackupSchedule? Schedule = null)
+    BackupSchedule? Schedule = null,
+    bool StartWhenPluggedIn = false)
 {
     /// <summary>Build output, caches and Git internals, as skipped by the USB backup script.</summary>
     public static IReadOnlyList<string> BuildOutputFolders { get; } =
@@ -30,7 +31,8 @@ internal sealed record BackupJobDraft(
         job.Destination,
         job.OnChanged == BackupChangedFile.KeepOldVersion,
         job.ExcludeFolderNames is { Count: > 0 },
-        job.Schedule ?? new BackupSchedule(BackupFrequency.Manual));
+        job.Schedule ?? new BackupSchedule(BackupFrequency.Manual),
+        job.Drive is not null);
 
     /// <summary>Builds and checks the job. Throws <see cref="ArgumentException"/> with a plain reason.</summary>
     public BackupJob ToJob(BackupJob? saved = null)
@@ -52,6 +54,8 @@ internal sealed record BackupJobDraft(
             Schedule is { Frequency: BackupFrequency.Manual } ? null : Schedule ?? saved?.Schedule)
         {
             IncludePrivateFiles = saved?.IncludePrivateFiles ?? false,
+            // Keep an earlier drive registration only while the backup folder stays the same.
+            Drive = StartWhenPluggedIn && saved?.Drive is { } drive && SameFolder(saved.Destination, Destination.Trim()) ? drive : null,
         };
         job.Validate();
         return job;
