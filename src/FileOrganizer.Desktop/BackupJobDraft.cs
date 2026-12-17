@@ -4,14 +4,16 @@ namespace FileOrganizer.Desktop;
 
 /// <summary>
 /// What the Backups page lets you edit about a job. Settings the page does not show (per-folder
-/// exclusions, file patterns, schedule, private files) are carried over unchanged from the saved job.
+/// exclusions, file patterns, private files) are carried over unchanged from the saved job. A null
+/// <see cref="Schedule"/> also keeps the saved schedule; the page always sets one.
 /// </summary>
 internal sealed record BackupJobDraft(
     string Name,
     IReadOnlyList<string> Folders,
     string Destination,
     bool KeepOlderCopies = true,
-    bool SkipBuildOutput = true)
+    bool SkipBuildOutput = true,
+    BackupSchedule? Schedule = null)
 {
     /// <summary>Build output, caches and Git internals, as skipped by the USB backup script.</summary>
     public static IReadOnlyList<string> BuildOutputFolders { get; } =
@@ -27,7 +29,8 @@ internal sealed record BackupJobDraft(
         job.Sources.Select(source => source.Folder).ToArray(),
         job.Destination,
         job.OnChanged == BackupChangedFile.KeepOldVersion,
-        job.ExcludeFolderNames is { Count: > 0 });
+        job.ExcludeFolderNames is { Count: > 0 },
+        job.Schedule ?? new BackupSchedule(BackupFrequency.Manual));
 
     /// <summary>Builds and checks the job. Throws <see cref="ArgumentException"/> with a plain reason.</summary>
     public BackupJob ToJob(BackupJob? saved = null)
@@ -45,7 +48,8 @@ internal sealed record BackupJobDraft(
             : saved?.ExcludeFolderNames is { Count: > 0 } kept ? kept : BuildOutputFolders;
         var job = new BackupJob(Name.Trim(), sources, Destination.Trim(),
             KeepOlderCopies ? BackupChangedFile.KeepOldVersion : BackupChangedFile.ReportOnly,
-            excludeFolders, saved?.ExcludeFilePatterns, saved?.Schedule)
+            excludeFolders, saved?.ExcludeFilePatterns,
+            Schedule is { Frequency: BackupFrequency.Manual } ? null : Schedule ?? saved?.Schedule)
         {
             IncludePrivateFiles = saved?.IncludePrivateFiles ?? false,
         };
