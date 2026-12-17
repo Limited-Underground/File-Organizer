@@ -57,9 +57,9 @@ internal sealed class MainWindow : Window
         navigation.Children.Add(new TextBlock { Text = "by Limited Underground", Foreground = Brushes.LightGray, FontSize = 12, Margin = new Thickness(0, 0, 0, 28) });
         AddNavigation(navigation, "Overview", "Your file-management workspace begins here. This development shell initializes local storage and safely manages its background lifecycle.");
         AddNavigation(navigation, "Files", "Browse local folders.");
+        AddNavigation(navigation, "Transfers", "Copying and moving files between folders comes in a later step. To copy folders now, use Backups.");
         AddNavigation(navigation, "Backups", "Copy your folders to a backup folder or drive. Every copied file is checked against the original, and nothing at the backup is ever deleted.");
         // Inventory and Settings stay hidden until they do something useful (D-311).
-        AddNavigation(navigation, "Transfers", "Copying and moving files between folders comes in a later step. To copy folders now, use Backups.");
         var sidebar = new Border { Background = new SolidColorBrush(Color.Parse("#1F2937")), Child = navigation };
         var main = new Grid { Margin = new Thickness(28), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto"), RowSpacing = 14 };
         main.Children.Add(new TextBlock { Text = "V1 DEVELOPMENT FOUNDATION", Foreground = Brushes.LightSkyBlue, FontSize = 12 });
@@ -82,6 +82,7 @@ internal sealed class MainWindow : Window
     private void AddNavigation(StackPanel panel, string title, string body)
     {
         var button = new Button { Content = title, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 10) };
+        Avalonia.Automation.AutomationProperties.SetName(button, "Navigation " + title);
         button.Click += async (_, _) =>
         {
             if (shutdownStarted) return;

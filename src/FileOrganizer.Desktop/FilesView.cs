@@ -75,6 +75,8 @@ internal sealed class FilesView : Grid, IDisposable
             foreach (var button in new[] { back, forward, up, refresh, cancel })
             {
                 button.Margin = new Thickness(0, 0, 6, 4);
+                // Design: the right pane's navigation buttons are black.
+                if (side == "Right") button.Background = new SolidColorBrush(Color.Parse("#000000"));
                 navigation.Children.Add(button);
                 AutomationProperties.SetName(button, $"{side} pane {button.Content}");
             }
