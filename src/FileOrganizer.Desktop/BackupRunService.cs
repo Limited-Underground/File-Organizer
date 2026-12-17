@@ -18,7 +18,7 @@ internal interface IBackupRunService
 /// tests use. Each run builds a queue whose file scope is exactly the job's folders.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class QueueBackupRunService(AppDataPaths paths, IVolumeSource? volumes = null) : IBackupRunService
+internal sealed class QueueBackupRunService(AppDataPaths paths, IVolumeSource? volumes = null, TransferLock? transfers = null) : IBackupRunService
 {
     private readonly IVolumeSource drives = volumes ?? new WindowsVolumeSource();
 
@@ -49,16 +49,23 @@ internal sealed class QueueBackupRunService(AppDataPaths paths, IVolumeSource? v
             return Unavailable(job, started, "A folder in this job could not be used: it is missing, not allowed, or reached through a link.");
         }
 
-        var queue = new TransferQueue(new SqliteTransferQueueStore(paths), new SqliteOperationJournal(paths), new LocalOperationFileSystem(scope));
-        await queue.LoadAsync(token).ConfigureAwait(false);
-        var tracker = new Tracker(queue.Items.Select(item => item.Id), progress);
-        queue.ItemChanged += tracker.OnItemChanged;
+        // Backups and copies from the Files page take turns on the profile's transfer queue.
+        var gate = transfers?.Gate;
+        if (gate is not null) await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            progress.Report(new BackupRunProgress(0, 0, null));
-            return await new BackupRunner(queue).RunAsync(job, token: token).ConfigureAwait(false) with { Destination = job.Destination };
+            var queue = new TransferQueue(new SqliteTransferQueueStore(paths), new SqliteOperationJournal(paths), new LocalOperationFileSystem(scope));
+            await queue.LoadAsync(token).ConfigureAwait(false);
+            var tracker = new Tracker(queue.Items.Select(item => item.Id), progress);
+            queue.ItemChanged += tracker.OnItemChanged;
+            try
+            {
+                progress.Report(new BackupRunProgress(0, 0, null));
+                return await new BackupRunner(queue).RunAsync(job, token: token).ConfigureAwait(false) with { Destination = job.Destination };
+            }
+            finally { queue.ItemChanged -= tracker.OnItemChanged; }
         }
-        finally { queue.ItemChanged -= tracker.OnItemChanged; }
+        finally { gate?.Release(); }
     }
 
     private static string Name(BackupDrive drive) =>

@@ -23,6 +23,7 @@ internal sealed class MainWindow : Window
     private readonly ContentControl inventoryHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl filesHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl backupsHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly ContentControl keptHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly PaneViewModel leftPane;
     private readonly PaneViewModel rightPane;
     private readonly FilesView filesView;
@@ -32,6 +33,9 @@ internal sealed class MainWindow : Window
     private BackupsView? backupsView;
     private BackupScheduler? scheduler;
     private BackupDriveWatcher? driveWatcher;
+    private FilesTransferViewModel? fileTransfers;
+    private KeptCopiesViewModel? kept;
+    private KeptCopiesView? keptView;
     private DesktopRuntime? runtime;
     private AppDataPaths? paths;
     private StoreState? storeState;
@@ -61,6 +65,7 @@ internal sealed class MainWindow : Window
         AddNavigation(navigation, "Files", "Browse local folders.");
         AddNavigation(navigation, "Backups", "Copy your folders to a backup folder or drive. Every copied file is checked against the original, and nothing at the backup is ever deleted.");
         // Inventory and Settings stay hidden until they do something useful (D-311).
+        AddNavigation(navigation, "Kept copies", "When File Organizer moves a file or replaces a backup copy, it keeps the earlier file in a hidden .file-organizer-retained folder. Nothing is removed automatically. This page lists them; restoring and cleaning up come in later versions.");
         AddNavigation(navigation, "Transfers", "Copying and moving files between folders comes in a later step. To copy folders now, use Backups.");
         var sidebar = new Border { Background = new SolidColorBrush(Color.Parse("#1F2937")), Child = navigation };
         var main = new Grid { Margin = new Thickness(28), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto"), RowSpacing = 14 };
@@ -72,6 +77,7 @@ internal sealed class MainWindow : Window
         main.Children.Add(inventoryHost); Grid.SetRow(inventoryHost, 4);
         main.Children.Add(filesHost); Grid.SetRow(filesHost, 4);
         main.Children.Add(backupsHost); Grid.SetRow(backupsHost, 4);
+        main.Children.Add(keptHost); Grid.SetRow(keptHost, 4);
         var footer = new TextBlock { Text = "Local first · Apache 2.0", Foreground = Brushes.LightGray, FontSize = 12, TextWrapping = TextWrapping.Wrap };
         main.Children.Add(footer); Grid.SetRow(footer, 5);
         var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("220,*") };
@@ -92,6 +98,8 @@ internal sealed class MainWindow : Window
             var inventory = title == "Inventory";
             var files = title == "Files";
             var backupsPage = title == "Backups";
+            var keptPage = title == "Kept copies";
+            keptHost.IsVisible = keptPage;
             inventoryHost.IsVisible = inventory;
             filesHost.IsVisible = files;
             backupsHost.IsVisible = backupsPage;
@@ -101,7 +109,14 @@ internal sealed class MainWindow : Window
                 rightPane.Cancel();
             }
             pageBody.IsVisible = !inventory && !files;
-            statusPanel.IsVisible = !inventory && !files && !backupsPage;
+            statusPanel.IsVisible = !inventory && !files && !backupsPage && !keptPage;
+            if (keptPage)
+            {
+                await startup;
+                if (!closing.IsCancellationRequested && pageTitle.Text == "Kept copies" && kept is not null)
+                    await kept.RefreshAsync(closing.Token);
+                return;
+            }
             if (backupsPage)
             {
                 await startup;
@@ -133,12 +148,19 @@ internal sealed class MainWindow : Window
             if (OperatingSystem.IsWindows())
             {
                 var volumes = new WindowsVolumeSource();
-                backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths, volumes), volumes);
+                // Backups and copies from the Files page share one transfer queue; they take turns.
+                var transferLock = new TransferLock();
+                backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths, volumes, transferLock), volumes);
+                fileTransfers = new FilesTransferViewModel(new QueueFileTransferService(paths, transferLock));
+                filesView.AttachTransfers(fileTransfers);
                 // Scheduled jobs run while the window is open; a run missed while it was closed runs once now.
                 scheduler = new BackupScheduler(backups, new JsonBackupScheduleStore(paths),
                     logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupScheduler"));
                 backupsView = new BackupsView(backups);
                 backupsHost.Content = backupsView;
+                kept = new KeptCopiesViewModel(new KeptCopyScanner(new SqliteTransferQueueStore(paths), new JsonBackupJobStore(paths)));
+                keptView = new KeptCopiesView(kept);
+                keptHost.Content = keptView;
                 // A registered backup drive starts its job when it is plugged in (and unlocked) while the window is open.
                 driveWatcher = new BackupDriveWatcher(backups, volumes,
                     logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupDriveWatcher"));
@@ -190,6 +212,7 @@ internal sealed class MainWindow : Window
         inventoryView?.Dispose();
         filesView.Dispose();
         backupsView?.Dispose();
+        keptView?.Dispose();
         var backupRunning = backups?.IsRunning == true;
         var stopPanes = Task.WhenAll(leftPane.StopAsync(), rightPane.StopAsync());
         // A running backup stops after its current file and must finish before the profile is released.
@@ -197,9 +220,10 @@ internal sealed class MainWindow : Window
         var stopBackups = Task.WhenAll(
             scheduler?.DisposeAsync().AsTask() ?? Task.CompletedTask,
             driveWatcher?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+            fileTransfers?.DisposeAsync().AsTask() ?? Task.CompletedTask,
             backups?.DisposeAsync().AsTask() ?? Task.CompletedTask);
         closing.Cancel();
-        inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = pageBody.IsVisible = false;
+        inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = keptHost.IsVisible = pageBody.IsVisible = false;
         statusPanel.IsVisible = true;
         status.Text = backupRunning
             ? "Stopping the backup after the current file, then closing…"
