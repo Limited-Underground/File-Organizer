@@ -31,7 +31,9 @@ internal sealed class BackupScheduler(BackupsViewModel model, IBackupScheduleSto
             catch (Exception ex)
             {
                 // Any failure waits for the next check, so one bad check never ends scheduling.
-                // The log records only the event and the exception type, never paths or messages.
+                // The exception is passed so the log can name its type. The app registers only
+                // JsonLineLoggerProvider, which writes the event id, the exception type and its HResult,
+                // and drops the message, state and stack trace, so no path or file name reaches the log.
                 logger?.LogError(CheckFailed, ex, "A scheduled backup check failed.");
             }
             try { await Task.Delay(every, time, stop.Token); }

@@ -226,6 +226,37 @@ public sealed class BackupScheduleTests
         Assert.IsType<NotSupportedException>(error);
     }
 
+    [Fact]
+    public async Task TheSchedulerLogLineNamesTheErrorTypeButNeverItsMessageOrPath()
+    {
+        var job = Job("USB", DailyAtTwo);
+        var events = new List<string>();
+        const string privatePath = @"C:\Users\someone\Documents\secret-plan.txt";
+        var marks = new MemoryMarks(events, new Dictionary<string, BackupScheduleMark> { ["USB"] = new(BackupScheduling.Key(DailyAtTwo), Local(10, 2)) })
+        {
+            FailNextSave = new NotSupportedException($"Could not read {privatePath}"),
+        };
+        var logs = Path.Combine(new TestWorkspace().Root, "logs");
+        using (var provider = new JsonLineLoggerProvider(logs))
+        {
+            await using var model = new BackupsViewModel(new MemoryJobs(job), new FakeRunner(events));
+            await using var scheduler = new BackupScheduler(model, marks, new FixedClock(Local(16, 9)), TimeSpan.FromMilliseconds(50),
+                provider.CreateLogger("FileOrganizer.Desktop.BackupScheduler"));
+            scheduler.Start();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (!Contains(events, "run USB") && clock.Elapsed < Deadline) await Task.Delay(20);
+            Assert.Contains("run USB", Snapshot(events));
+        }
+
+        var line = Assert.Single(File.ReadAllLines(Path.Combine(logs, "application.jsonl")));
+        using var entry = System.Text.Json.JsonDocument.Parse(line);
+        Assert.Equal(2001, entry.RootElement.GetProperty("eventId").GetInt32());
+        Assert.Equal(typeof(NotSupportedException).FullName, entry.RootElement.GetProperty("exceptionType").GetString());
+        Assert.DoesNotContain("secret-plan", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("someone", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Could not read", line, StringComparison.Ordinal);
+    }
+
     private static bool Contains(List<string> events, string item) { lock (events) return events.Contains(item); }
 
     private static string[] Snapshot(List<string> events) { lock (events) return [.. events]; }
