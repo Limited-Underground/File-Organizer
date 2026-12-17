@@ -31,6 +31,7 @@ internal sealed class MainWindow : Window
     private BackupsViewModel? backups;
     private BackupsView? backupsView;
     private BackupScheduler? scheduler;
+    private FilesTransferViewModel? fileTransfers;
     private KeptCopiesViewModel? kept;
     private KeptCopiesView? keptView;
     private DesktopRuntime? runtime;
@@ -144,7 +145,11 @@ internal sealed class MainWindow : Window
             inventoryHost.Content = inventoryView;
             if (OperatingSystem.IsWindows())
             {
-                backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths));
+                // Backups and copies from the Files page share one transfer queue; they take turns.
+                var transferLock = new TransferLock();
+                backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths, transferLock));
+                fileTransfers = new FilesTransferViewModel(new QueueFileTransferService(paths, transferLock));
+                filesView.AttachTransfers(fileTransfers);
                 // Scheduled jobs run while the window is open; a run missed while it was closed runs once now.
                 scheduler = new BackupScheduler(backups, new JsonBackupScheduleStore(paths),
                     logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupScheduler"));
@@ -204,6 +209,7 @@ internal sealed class MainWindow : Window
         // Stop the scheduler and the backup together: the scheduler waits for a run it started.
         var stopBackups = Task.WhenAll(
             scheduler?.DisposeAsync().AsTask() ?? Task.CompletedTask,
+            fileTransfers?.DisposeAsync().AsTask() ?? Task.CompletedTask,
             backups?.DisposeAsync().AsTask() ?? Task.CompletedTask);
         closing.Cancel();
         inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = keptHost.IsVisible = pageBody.IsVisible = false;
