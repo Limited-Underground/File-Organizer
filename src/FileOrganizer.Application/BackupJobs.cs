@@ -14,7 +14,7 @@ public enum BackupChangedFile
 
 public enum BackupFrequency { Manual, Daily, Weekly }
 
-/// <summary>When a job should run. Starting it at that time is the background worker's job (FO-014).</summary>
+/// <summary>When a job should run. The app starts it at that time, with its window open or hidden in the background (FO-014).</summary>
 public sealed record BackupSchedule(BackupFrequency Frequency, TimeOnly At = default, DayOfWeek? Day = null);
 
 /// <summary>
