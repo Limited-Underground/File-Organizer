@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
@@ -19,6 +20,9 @@ public sealed class App : Avalonia.Application
 {
     internal static LaunchOptions Options { get; set; } = new(false, null);
 
+    /// <summary>The pipe a second launch uses to show this copy's window, or null when not listening.</summary>
+    internal static string? InstancePipe { get; set; }
+
     public override void Initialize()
     {
         RequestedThemeVariant = ThemeVariant.Dark;
@@ -29,8 +33,11 @@ public sealed class App : Avalonia.Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var window = new MainWindow(desktop, Options);
-            desktop.MainWindow = window;
+            // The window may be hidden while backups keep running (D-020), so only an explicit exit ends the app.
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var window = new MainWindow(desktop, Options, InstancePipe);
+            if (Options.Background) window.StartHidden();
+            else desktop.MainWindow = window;
             Dispatcher.UIThread.UnhandledException += (_, args) =>
             {
                 args.Handled = true;

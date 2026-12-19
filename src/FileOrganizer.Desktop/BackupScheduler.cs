@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging;
 namespace FileOrganizer.Desktop;
 
 /// <summary>
-/// Runs scheduled backup jobs while the app is open: right after start-up (so a run missed while
+/// Runs scheduled backup jobs while the app runs, window open or hidden: right after start-up (so a run missed while
 /// the app was closed happens once), then every check interval. One backup runs at a time, through
 /// the same path as Run now. A scheduled time is marked as used before its run starts, so a crash
 /// during a run never makes the app start the same backup again and again.

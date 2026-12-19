@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging;
 namespace FileOrganizer.Desktop;
 
 /// <summary>
-/// Starts a backup job when its registered drive is plugged in, while the app is open. Every check
+/// Starts a backup job when its registered drive is plugged in, while the app runs (window open or hidden). Every check
 /// interval it lists the readable drives; a registered drive that was not readable at the previous
 /// check (just plugged in, or just unlocked in Windows' own BitLocker window) queues its jobs. Drives
 /// already readable when the app starts do not start a backup. Jobs run one at a time through the

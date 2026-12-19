@@ -5,6 +5,8 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
 using FileOrganizer.Application;
 using FileOrganizer.Engines;
 using FileOrganizer.Persistence;
@@ -43,11 +45,32 @@ internal sealed class MainWindow : Window
     private bool shutdownStarted;
     private bool allowClose;
     private bool failed;
+    private bool started;
+    private bool asking;
+    private readonly string? instancePipe;
+    private SingleInstance? instance;
+    private TrayIcon? tray;
+    private NativeMenuItem? signInItem;
+    private IStartupRegistration? registration;
+    private SignInPreference? signInPreference;
 
-    public MainWindow(IClassicDesktopStyleApplicationLifetime lifetime, LaunchOptions options)
+    public MainWindow(IClassicDesktopStyleApplicationLifetime lifetime, LaunchOptions options, string? instancePipe = null)
     {
         this.lifetime = lifetime;
         this.options = options;
+        this.instancePipe = instancePipe;
+        lifetime.ShutdownRequested += (_, args) =>
+        {
+            // Windows is signing out or shutting down (or Exit below has finished). Never hold up Windows:
+            // ask a running backup to stop and let the app end. A backup cut off here is finished or
+            // reported on the next start by the transfer queue's journal, the same as after a crash.
+            if (allowClose) return;
+            allowClose = true;
+            shutdownStarted = true;
+            backups?.Stop();
+            closing.Cancel();
+            if (tray is not null) tray.IsVisible = false;
+        };
         var initialLocation = options.DataRoot ?? AppContext.BaseDirectory;
         var panes = new DualPaneState(initialLocation, initialLocation);
         leftPane = new PaneViewModel(panes.Left, LocalDirectoryReader.ReadAsync);
@@ -83,7 +106,7 @@ internal sealed class MainWindow : Window
         var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("220,*") };
         layout.Children.Add(sidebar); Grid.SetColumn(main, 1); layout.Children.Add(main);
         Content = layout;
-        Opened += (_, _) => startup = StartServicesAsync();
+        Opened += (_, _) => EnsureStarted();
         Closing += OnClosing;
     }
 
@@ -137,6 +160,70 @@ internal sealed class MainWindow : Window
         panel.Children.Add(button);
     }
 
+    private void EnsureStarted()
+    {
+        if (started) return;
+        started = true;
+        startup = StartServicesAsync();
+    }
+
+    /// <summary>Started at Windows sign-in: run the backup services with the window hidden (D-329).</summary>
+    internal void StartHidden() => EnsureStarted();
+
+    /// <summary>Shows the window, for the tray icon or a second launch. Safe from any thread.</summary>
+    internal void ShowWindow() => Dispatcher.UIThread.Post(() =>
+    {
+        if (shutdownStarted) return;
+        if (lifetime.MainWindow is null) lifetime.MainWindow = this;
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    });
+
+    private bool UsesRealProfile => !options.SmokeTest && options.DataRoot is null;
+
+    /// <summary>Keeps the Windows sign-in entry in step with the jobs and the owner's choice. Never throws.</summary>
+    private void SyncSignIn()
+    {
+        if (registration is null || signInPreference is null || backups is not { IsLoaded: true }) return;
+        try
+        {
+            var active = SignInStartup.Sync(registration, signInPreference.Load(), backups.Jobs, Environment.ProcessPath);
+            if (signInItem is not null) signInItem.IsChecked = active;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            runtime?.Loggers.CreateLogger("FileOrganizer.Desktop.SignIn").LogError(new EventId(2003, "signin.sync_failed"), ex, "The sign-in entry could not be updated.");
+        }
+    }
+
+    private void AttachBackground(AppDataPaths profile)
+    {
+        if (!OperatingSystem.IsWindows() || !UsesRealProfile) return;
+        registration = new WindowsStartupRegistration();
+        signInPreference = new SignInPreference(profile);
+        if (instancePipe is not null) instance = SingleInstance.Listen(instancePipe, ShowWindow);
+        var open = new NativeMenuItem("Open File Organizer");
+        open.Click += (_, _) => ShowWindow();
+        signInItem = new NativeMenuItem("Start at Windows sign-in (for backups that start by themselves)") { ToggleType = MenuItemToggleType.CheckBox, IsChecked = registration.Current() is not null };
+        signInItem.Click += (_, _) =>
+        {
+            // The tick follows the real Windows entry, not the menu's own toggle state.
+            try { signInPreference.Save(registration.Current() is null); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return; }
+            SyncSignIn();
+        };
+        var exit = new NativeMenuItem("Exit");
+        exit.Click += (_, _) => { if (!shutdownStarted) _ = ShutdownAsync(); };
+        var menu = new NativeMenu();
+        menu.Items.Add(open);
+        menu.Items.Add(signInItem);
+        menu.Items.Add(new NativeMenuItemSeparator());
+        menu.Items.Add(exit);
+        tray = new TrayIcon { Icon = TrayIconImage.Create(), ToolTipText = "File Organizer: backups", Menu = menu, IsVisible = true };
+        tray.Clicked += (_, _) => ShowWindow();
+    }
+
     private async Task StartServicesAsync()
     {
         try
@@ -154,7 +241,7 @@ internal sealed class MainWindow : Window
                 backups = new BackupsViewModel(new JsonBackupJobStore(paths), new QueueBackupRunService(paths, volumes, transferLock), volumes);
                 fileTransfers = new FilesTransferViewModel(new QueueFileTransferService(paths, transferLock));
                 filesView.AttachTransfers(fileTransfers);
-                // Scheduled jobs run while the window is open; a run missed while it was closed runs once now.
+                // Scheduled jobs run while the app runs (window open or hidden); a run missed while it was closed runs once now.
                 scheduler = new BackupScheduler(backups, new JsonBackupScheduleStore(paths),
                     logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupScheduler"));
                 backupsView = new BackupsView(backups);
@@ -162,7 +249,7 @@ internal sealed class MainWindow : Window
                 kept = new KeptCopiesViewModel(new KeptCopyScanner(new SqliteTransferQueueStore(paths), new JsonBackupJobStore(paths)));
                 keptView = new KeptCopiesView(kept);
                 keptHost.Content = keptView;
-                // A registered backup drive starts its job when it is plugged in (and unlocked) while the window is open.
+                // A registered backup drive starts its job when it is plugged in (and unlocked) while the app runs.
                 driveWatcher = new BackupDriveWatcher(backups, volumes,
                     logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupDriveWatcher"));
                 if (!(options.SmokeTest && options.AutoClose))
@@ -170,8 +257,14 @@ internal sealed class MainWindow : Window
                     scheduler.Start();
                     driveWatcher.Start();
                 }
+                AttachBackground(paths);
+                if (UsesRealProfile)
+                {
+                    await backups.LoadAsync(closing.Token);
+                    SyncSignIn();
+                }
             }
-            status.Text = $"Ready · Database schema {storeState.SchemaVersion} · Successful startup {storeState.StartupCount}\nBackground host is running. Closing the window cancels and joins it.";
+            status.Text = $"Ready · Database schema {storeState.SchemaVersion} · Successful startup {storeState.StartupCount}\nBackground host is running.";
             if (options.SmokeTest && options.AutoClose)
             {
                 await Task.Delay(800, closing.Token);
@@ -188,6 +281,8 @@ internal sealed class MainWindow : Window
             var code = exception is StoreInitializationException storeError ? storeError.ErrorCode : exception.GetType().Name;
             status.Text = $"Startup stopped safely ({code}). Retained application data was not reset. Close the window and inspect the local diagnostic event codes.";
             if (options.SmokeTest) Close();
+            // Hidden at sign-in, nobody would see the message: end instead of lingering invisibly.
+            else if (!IsVisible && !shutdownStarted) _ = ShutdownAsync();
         }
     }
 
@@ -195,7 +290,8 @@ internal sealed class MainWindow : Window
     {
         failed = true;
         status.Text = $"Application stopped safely ({exception.GetType().Name}).";
-        Close();
+        // Straight to shutdown, never through the keep-running question: the window may be hidden.
+        if (!shutdownStarted) _ = ShutdownAsync();
     }
 
     private async Task StopRuntimeAsync()
@@ -208,8 +304,33 @@ internal sealed class MainWindow : Window
     {
         if (allowClose) return;
         args.Cancel = true;
+        if (shutdownStarted || asking) return;
+        if (tray is not null && IsVisible && !failed && backups is { IsLoaded: true } && SignInStartup.HasAutomaticJobs(backups.Jobs))
+        {
+            // D-020: an explicit choice between keeping backups running and exiting.
+            asking = true;
+            bool? keep;
+            try { keep = await new KeepRunningDialog().ShowDialog<bool?>(this); }
+            finally { asking = false; }
+            if (keep is null || shutdownStarted) return;
+            if (keep.Value)
+            {
+                SyncSignIn();
+                Hide();
+                return;
+            }
+        }
+        await ShutdownAsync();
+    }
+
+    private async Task ShutdownAsync()
+    {
         if (shutdownStarted) return;
         shutdownStarted = true;
+        SyncSignIn();
+        if (tray is not null) tray.IsVisible = false;
+        tray?.Dispose();
+        var stopInstance = instance?.DisposeAsync().AsTask() ?? Task.CompletedTask;
         inventoryView?.Dispose();
         filesView.Dispose();
         backupsView?.Dispose();
@@ -231,7 +352,7 @@ internal sealed class MainWindow : Window
             : "Closing Files and stopping background services…";
         try
         {
-            await Task.WhenAll(stopPanes, stopBackups);
+            await Task.WhenAll(stopPanes, stopBackups, stopInstance);
             await StopRuntimeAsync();
             if (options.SmokeTest && paths is not null)
             {
@@ -250,5 +371,66 @@ internal sealed class MainWindow : Window
             allowClose = true;
             lifetime.Shutdown(failed ? 1 : 0);
         }
+    }
+}
+
+/// <summary>Asks, when the window closes, whether backups keep running in the background (D-020).</summary>
+internal sealed class KeepRunningDialog : Window
+{
+    public KeepRunningDialog()
+    {
+        Title = "Keep backups running?";
+        Width = 460; SizeToContent = SizeToContent.Height; CanResize = false;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Background = new SolidColorBrush(Color.Parse("#1F2937"));
+        Foreground = Brushes.WhiteSmoke;
+        var keep = new Button { Content = "Keep running in the background", IsDefault = true };
+        var exit = new Button { Content = "Exit" };
+        Avalonia.Automation.AutomationProperties.SetName(keep, "Keep running in the background");
+        Avalonia.Automation.AutomationProperties.SetName(exit, "Exit File Organizer");
+        keep.Click += (_, _) => Close(true);
+        exit.Click += (_, _) => Close(false);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(exit);
+        buttons.Children.Add(keep);
+        var body = new StackPanel { Spacing = 16, Margin = new Thickness(24) };
+        body.Children.Add(new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Text = "Some backups start by themselves: on a schedule, or when their backup drive is plugged in. " +
+                "If File Organizer keeps running, they still start with the window closed. " +
+                "It stays as an icon next to the clock; click it to open the window, or right-click it to exit."
+        });
+        body.Children.Add(buttons);
+        Content = body;
+    }
+}
+
+/// <summary>The tray icon, drawn in code so the app ships no image file: a blue rounded square.</summary>
+internal static class TrayIconImage
+{
+    public static WindowIcon Create()
+    {
+        const int size = 32;
+        var bitmap = new WriteableBitmap(new PixelSize(size, size), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
+        using (var buffer = bitmap.Lock())
+        {
+            var row = new byte[buffer.RowBytes];
+            for (var y = 0; y < size; y++)
+            {
+                Array.Clear(row);
+                for (var x = 0; x < size; x++)
+                {
+                    var dx = Math.Max(Math.Max(4 - x, x - (size - 5)), 0);
+                    var dy = Math.Max(Math.Max(4 - y, y - (size - 5)), 0);
+                    if (dx * dx + dy * dy > 16) continue;
+                    var white = x is >= 9 and <= 22 && y is >= 9 and <= 22 && (y <= 12 || x <= 12);
+                    var i = x * 4;
+                    (row[i], row[i + 1], row[i + 2], row[i + 3]) = white ? ((byte)255, (byte)255, (byte)255, (byte)255) : ((byte)0xEB, (byte)0x63, (byte)0x25, (byte)255);
+                }
+                System.Runtime.InteropServices.Marshal.Copy(row, 0, buffer.Address + y * buffer.RowBytes, row.Length);
+            }
+        }
+        return new WindowIcon(bitmap);
     }
 }

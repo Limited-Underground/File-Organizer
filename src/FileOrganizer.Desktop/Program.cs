@@ -11,6 +11,17 @@ internal static class Program
         try
         {
             App.Options = LaunchOptions.Parse(args);
+            if (!App.Options.SmokeTest && OperatingSystem.IsWindows())
+            {
+                // One copy per profile: a second launch shows the running window (or, at sign-in, just ends).
+                var pipe = SingleInstance.PipeName(AppDataPaths.CreateDefault().RootDirectory);
+                if (File.Exists(@"\\.\pipe\" + pipe))
+                {
+                    if (App.Options.Background) return 0;
+                    if (SingleInstance.TryShowRunning(pipe, TimeSpan.FromSeconds(3))) return 0;
+                }
+                App.InstancePipe = pipe;
+            }
             return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception exception)
@@ -22,18 +33,22 @@ internal static class Program
     }
 }
 
-internal sealed record LaunchOptions(bool SmokeTest, string? DataRoot, bool AutoClose = true)
+internal sealed record LaunchOptions(bool SmokeTest, string? DataRoot, bool AutoClose = true, bool Background = false)
 {
+    /// <summary>Started by Windows at sign-in: run backups without opening the window (D-329).</summary>
+    public const string BackgroundSwitch = "--background";
+
     public static LaunchOptions Parse(string[] args)
     {
         if (args.Length == 0) return new(false, null);
+        if (args is [BackgroundSwitch]) return new(false, null, Background: true);
         if ((args.Length == 3 || (args.Length == 4 && args[3] == "--stay-open")) && args[0] == "--smoke-test" && args[1] == "--data-root" && Path.IsPathFullyQualified(args[2]))
         {
             var root = Path.GetFullPath(args[2]);
             ValidateFixturePath(root);
             return new(true, root, args.Length == 3);
         }
-        throw new ArgumentException("Use no arguments, or --smoke-test --data-root <absolute fixture directory>.");
+        throw new ArgumentException("Use no arguments, --background, or --smoke-test --data-root <absolute fixture directory>.");
     }
 
     private static void ValidateFixturePath(string root)
