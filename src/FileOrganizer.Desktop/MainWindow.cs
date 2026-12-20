@@ -69,7 +69,7 @@ internal sealed class MainWindow : Window
             shutdownStarted = true;
             backups?.Stop();
             closing.Cancel();
-            if (tray is not null) tray.IsVisible = false;
+            RemoveTrayIcon();
         };
         var initialLocation = options.DataRoot ?? AppContext.BaseDirectory;
         var panes = new DualPaneState(initialLocation, initialLocation);
@@ -222,6 +222,18 @@ internal sealed class MainWindow : Window
         menu.Items.Add(exit);
         tray = new TrayIcon { Icon = TrayIconImage.Create(), ToolTipText = "File Organizer: backups", Menu = menu, IsVisible = true };
         tray.Clicked += (_, _) => ShowWindow();
+        // Avalonia creates the Windows icon only for a TrayIcon registered on the Application;
+        // a TrayIcon that is only constructed never appears next to the clock.
+        if (Avalonia.Application.Current is { } app) TrayIcon.SetIcons(app, [tray]);
+    }
+
+    private void RemoveTrayIcon()
+    {
+        if (tray is null) return;
+        tray.IsVisible = false;
+        if (Avalonia.Application.Current is { } app) TrayIcon.SetIcons(app, null);
+        tray.Dispose();
+        tray = null;
     }
 
     private async Task StartServicesAsync()
@@ -328,8 +340,7 @@ internal sealed class MainWindow : Window
         if (shutdownStarted) return;
         shutdownStarted = true;
         SyncSignIn();
-        if (tray is not null) tray.IsVisible = false;
-        tray?.Dispose();
+        RemoveTrayIcon();
         var stopInstance = instance?.DisposeAsync().AsTask() ?? Task.CompletedTask;
         inventoryView?.Dispose();
         filesView.Dispose();
