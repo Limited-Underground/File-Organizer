@@ -10,13 +10,14 @@ File Organizer is in development. There is no installer or release yet.
 - **Scheduled and plug-in backups.** A job can run daily or weekly, and can be registered to a backup drive so it starts when that drive is plugged in (and unlocked), under any drive letter.
 - **Runs in the background.** When a job starts by itself, closing the window asks whether to keep running in the background (an icon next to the clock) or exit. File Organizer then also starts at Windows sign-in, for your account only and without admin rights; the tray icon's menu turns that off. Opening File Organizer again shows the copy that is already running.
 - **Files.** Two independent panes for browsing local folders, with back, forward, up, sorting, multiple selection and keyboard shortcuts. Selected files can be copied or moved between the panes through the verified queue.
+- **Transfers.** Copies and moves that wait for a choice, failed or were paused are listed here: Skip, Keep both (a new name such as "report (2).txt") or Replace (the replaced file is kept), Retry, Continue, Pause, and Remove from list (no file is deleted).
 - **Kept copies.** A read-only list of the older copies kept when a file was moved or a backup copy replaced.
 
 Behind these pages, the app has a verified copy-and-move queue with a durable journal, so a transfer interrupted by a crash is recovered on the next start. It also has an inventory engine that records the contents of chosen folders in a local SQLite database, with saved search and generation comparison. These have no screens of their own yet.
 
 ## Not yet
 
-- On the Files page: a screen for conflicts and the queue, whole folders, and keeping file times on copies.
+- On the Files page: copying and moving whole folders, and keeping file times on copies.
 - Restoring and cleaning up kept copies (clean-up will send them to the Windows Recycle Bin).
 - Indexing and search screens, an installer and a release.
 
