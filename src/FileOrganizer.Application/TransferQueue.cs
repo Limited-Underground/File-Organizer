@@ -231,6 +231,19 @@ public sealed class TransferQueue
             await SaveAsync(item with { State = TransferState.Queued, Detail = null }, token).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Like <see cref="ResumeAsync"/>, but only these paused items go back in line; other paused items
+    /// (for example a stopped backup's) stay paused. Call <see cref="RunItemsAsync"/> to continue.
+    /// </summary>
+    public async Task ResumeItemsAsync(IEnumerable<Guid> itemIds, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(itemIds);
+        var ids = itemIds.ToHashSet();
+        lock (gate) IsPaused = false;
+        foreach (var item in Items.Where(i => i.State == TransferState.Paused && ids.Contains(i.Id)))
+            await SaveAsync(item with { State = TransferState.Queued, Detail = null }, token).ConfigureAwait(false);
+    }
+
     /// <summary>Cancels one item. Source and any partial output stay; the item records where the partial is.</summary>
     public async Task CancelAsync(Guid itemId, CancellationToken token = default)
     {

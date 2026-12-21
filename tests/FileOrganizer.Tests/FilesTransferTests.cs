@@ -219,7 +219,7 @@ public sealed class FilesTransferTests
     {
         var text = FilesTransferViewModel.Describe(new(OperationMode.Copy, 3, ["x", "y"], ["z: access denied"], 1, Stopped: true));
         Assert.Equal("Copied 3 files, each checked against the original. Stopped before the rest. " +
-            "2 files already exist in the other folder and were left alone; choosing what to do with them comes in a later version. " +
+            "2 files already exist in the other folder and were left alone. Choose what to do with them on the Transfers page. " +
             "1 folder was skipped: only files can be copied for now. 1 file had a problem; see below.", text);
         Assert.Equal("No files were moved.", FilesTransferViewModel.Describe(new(OperationMode.Move, 0, [], [], 0)));
     }
@@ -261,7 +261,7 @@ public sealed class FilesTransferTests
         }
     }
 
-    private sealed class Recorder(List<FileTransferProgress> updates, Action<FileTransferProgress>? onProgress = null) : IProgress<FileTransferProgress>
+    internal sealed class Recorder(List<FileTransferProgress> updates, Action<FileTransferProgress>? onProgress = null) : IProgress<FileTransferProgress>
     {
         public void Report(FileTransferProgress value)
         {
@@ -271,7 +271,7 @@ public sealed class FilesTransferTests
     }
 
     [SupportedOSPlatform("windows")]
-    private sealed class Folders : IDisposable
+    internal sealed class Folders : IDisposable
     {
         private readonly ProfileLease lease;
 

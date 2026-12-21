@@ -38,7 +38,7 @@ internal interface IFileTransferService
 /// retention folder, and a name that already exists is never overwritten.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock transfers) : IFileTransferService
+internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock transfers, FilesTransferLedger? ledger = null) : IFileTransferService
 {
     public async Task<FileTransferResult> RunAsync(FileTransferRequest request, IProgress<FileTransferProgress> progress, CancellationToken token)
     {
@@ -86,7 +86,12 @@ internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock 
         await queue.LoadAsync(token);
         var items = new List<(TransferItem Item, string Name)>();
         foreach (var name in files)
-            items.Add((await queue.AddAsync(new TransferRequest(Path.Combine(source, name), Path.Combine(destination, name), mode), token), name));
+        {
+            var item = await queue.AddAsync(new TransferRequest(Path.Combine(source, name), Path.Combine(destination, name), mode), token);
+            // Recorded at once and before running, so anything left waiting shows on the Transfers page.
+            ledger?.Add([item.Id]);
+            items.Add((item, name));
+        }
         var ids = items.Select(entry => entry.Item.Id).ToHashSet();
         var done = 0;
         void OnChanged(TransferItem item)
