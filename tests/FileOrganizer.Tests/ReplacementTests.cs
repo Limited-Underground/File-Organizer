@@ -262,6 +262,47 @@ public sealed class ReplacementTests
         Assert.Contains(item.Plan.Replacement.RetentionKey, item.Detail);
     }
 
+    [Fact]
+    public async Task AQueueOnOtherFoldersLeavesAnInterruptedReplaceUntouched()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var (_, destination, id) = await PrepareAsync(t);
+        t.Files.Fault = (point, _) =>
+        {
+            if (point == "after-displace") throw new SimulatedExit();
+        };
+        await Assert.ThrowsAsync<SimulatedExit>(() => t.Queue.RunAsync());
+        var interrupted = Assert.Single(await new SqliteTransferQueueStore(t.Paths).LoadAsync(default));
+        Assert.Equal(TransferState.Running, interrupted.State);
+        var retained = interrupted.Plan!.Replacement!.RetentionKey;
+
+        // Another folder pair (as the Transfers page or a backup opens it) loads the same shared queue.
+        var other = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(t.SourceRoot)!, "other")).FullName;
+        var elsewhere = new TransferQueue(new SqliteTransferQueueStore(t.Paths), new SqliteOperationJournal(t.Paths),
+            new LocalOperationFileSystem(new LocalFileScope([other])));
+        await elsewhere.LoadAsync();
+        Assert.Equal(interrupted, Assert.Single(await new SqliteTransferQueueStore(t.Paths).LoadAsync(default)));
+        Assert.False(File.Exists(destination));
+        Assert.Equal(Original, File.ReadAllBytes(retained));
+
+        // Its own folders recover it as before.
+        await t.RestartAsync();
+        Assert.Equal(Original, File.ReadAllBytes(destination));
+        Assert.Equal(TransferState.NeedsAttention, t.Item(id).State);
+        Assert.False(t.Item(id).RecoveryPending);
+    }
+
+    [Fact]
+    public void CoversOnlyPathsUnderTheRoots()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(new TestWorkspace().Root, "root")).FullName;
+        var files = new LocalOperationFileSystem(new LocalFileScope([root]));
+        Assert.True(files.Covers(Path.Combine(root, "a.txt")));
+        Assert.True(files.Covers(Path.Combine(root, LocalFileScope.DefaultRetentionFolder, "x", "a.txt")));
+        Assert.False(files.Covers(root + "-sibling\\a.txt"));
+        Assert.False(files.Covers(Path.Combine(Path.GetDirectoryName(root)!, "a.txt")));
+    }
+
     private static async Task<(string Source, string Destination, Guid Id)> PrepareAsync(TransferQueueTests.Harness t)
     {
         var source = t.Source("report.bin", 12000);

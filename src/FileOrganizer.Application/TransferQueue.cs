@@ -86,6 +86,9 @@ public interface ITransferFileSystem : IOperationFileSystem
     /// <summary>Validate a destination against the same roots and folder rules as a transfer.</summary>
     string ResolveDestination(string destinationKey);
 
+    /// <summary>True when the path lies under one of this file system's roots (retention folders included).</summary>
+    bool Covers(string key);
+
     /// <summary>True when any file, folder or link already uses the destination name.</summary>
     Task<bool> DestinationTakenAsync(string destinationKey, CancellationToken token);
 
@@ -172,7 +175,10 @@ public sealed class TransferQueue
         for (var i = 0; i < stored.Count; i++)
         {
             var item = stored[i];
-            if (item.Plan?.Replacement is null || (item.State != TransferState.Running && !item.RecoveryPending)) continue;
+            if (item.Plan?.Replacement is not { } replacement || (item.State != TransferState.Running && !item.RecoveryPending)) continue;
+            // The queue is shared (backups, other folder pairs). Recover only what this queue's roots cover;
+            // anything else is left untouched for a queue opened on its own folders (I-424).
+            if (!files.Covers(item.Plan.DestinationKey) || !files.Covers(replacement.RetentionKey)) continue;
             var recovered = await ReconcileAsync(item, token).ConfigureAwait(false);
             if (recovered == item) continue;
             await store.SaveAsync(recovered, token).ConfigureAwait(false);
