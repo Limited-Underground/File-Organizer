@@ -64,18 +64,137 @@ public sealed class FilesTransferTests
 
     [Fact]
     [SupportedOSPlatform("windows")]
-    public async Task FoldersAreSkippedAndMissingNamesAreReported()
+    public async Task AFolderIsCopiedWithEverythingInItAndMissingNamesAreReported()
     {
         using var t = await Folders.StartAsync();
         t.Write("Left", "a.txt", "alpha");
         t.Write("Left", @"Sub\inner.txt", "inner");
+        t.Write("Left", @"Sub\Deeper\deep.bin", new string('d', 70_000));
+        Directory.CreateDirectory(Path.Combine(t.Left, "Sub", "Empty"));
 
         var result = await t.RunAsync(new(OperationMode.Copy, t.Left, ["Sub", "gone.txt", "a.txt"], t.Right));
 
-        Assert.Equal(1, result.Done);
-        Assert.Equal(1, result.SkippedFolders);
+        Assert.Equal((3, 1), (result.Done, result.Folders));
         Assert.Equal(["gone.txt: no longer in this folder"], result.Problems);
-        Assert.False(Directory.Exists(Path.Combine(t.Right, "Sub")));
+        Assert.Equal("inner", File.ReadAllText(Path.Combine(t.Right, "Sub", "inner.txt")));
+        Assert.Equal(new string('d', 70_000), File.ReadAllText(Path.Combine(t.Right, "Sub", "Deeper", "deep.bin")));
+        Assert.True(Directory.Exists(Path.Combine(t.Right, "Sub", "Empty")));
+        Assert.True(File.Exists(Path.Combine(t.Left, "Sub", "Deeper", "deep.bin")));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task AMovedFolderIsRemovedOnceEmptyAndItsOriginalsAreKept()
+    {
+        using var t = await Folders.StartAsync();
+        t.Write("Left", @"Photos\one.jpg", "one");
+        t.Write("Left", @"Photos\2026\two.jpg", "two");
+        Directory.CreateDirectory(Path.Combine(t.Left, "Photos", "Empty"));
+
+        var result = await t.RunAsync(new(OperationMode.Move, t.Left, ["Photos"], t.Right));
+
+        Assert.Equal((2, 0), (result.Done, result.Problems.Count));
+        Assert.Equal("two", File.ReadAllText(Path.Combine(t.Right, "Photos", "2026", "two.jpg")));
+        Assert.True(Directory.Exists(Path.Combine(t.Right, "Photos", "Empty")));
+        Assert.False(Directory.Exists(Path.Combine(t.Left, "Photos")));
+        var kept = Directory.GetFiles(Path.Combine(t.Left, ".file-organizer-retained"), "*.jpg", SearchOption.AllDirectories);
+        Assert.Equal(2, kept.Length);
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task AMovedFolderStaysWhileAFileInItWaitsAsAConflict()
+    {
+        using var t = await Folders.StartAsync();
+        t.Write("Left", @"Docs\a.txt", "new a");
+        t.Write("Left", @"Docs\b.txt", "b");
+        t.Write("Right", @"Docs\a.txt", "existing a");
+
+        var result = await t.RunAsync(new(OperationMode.Move, t.Left, ["Docs"], t.Right));
+
+        Assert.Equal(1, result.Done);
+        Assert.Equal([@"Docs\a.txt"], result.Conflicts);
+        Assert.Equal("existing a", File.ReadAllText(Path.Combine(t.Right, "Docs", "a.txt")));
+        Assert.Equal("new a", File.ReadAllText(Path.Combine(t.Left, "Docs", "a.txt")));
+        Assert.Equal("b", File.ReadAllText(Path.Combine(t.Right, "Docs", "b.txt")));
+        Assert.False(File.Exists(Path.Combine(t.Left, "Docs", "b.txt")));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task AFolderNeverGoesIntoItselfAndKeptCopiesAndLinksAreLeftOut()
+    {
+        using var t = await Folders.StartAsync();
+        t.Write("Left", @"Box\a.txt", "a");
+        t.Write("Left", @"Box\.file-organizer-retained\old.txt", "kept");
+        t.Write("Left", @".file-organizer-retained\x\b.txt", "kept");
+        t.Write("Right", "target.txt", "t");
+        var junction = Path.Combine(t.Left, "Box", "Elsewhere");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe")
+               { ArgumentList = { "/c", "mklink", "/J", junction, t.Right }, UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true })!)
+            mklink.WaitForExit();
+        Assert.True(Directory.Exists(junction));
+
+        var result = await t.RunAsync(new(OperationMode.Copy, t.Left, ["Box", ".file-organizer-retained"], t.Right));
+
+        Assert.Equal(1, result.Done);
+        Assert.Contains(@".file-organizer-retained: the kept-copies folder is not copied or moved", result.Problems);
+        Assert.Contains(@"Box\.file-organizer-retained: kept copies are not copied or moved", result.Problems);
+        Assert.Contains(@"Box\Elsewhere: links are not copied", result.Problems);
+        Assert.Equal(["a.txt"], Directory.GetFileSystemEntries(Path.Combine(t.Right, "Box")).Select(Path.GetFileName));
+
+        // The other pane showing a folder inside the selected one.
+        var inner = Directory.CreateDirectory(Path.Combine(t.Left, "Box", "Inner")).FullName;
+        var into = await new QueueFileTransferService(t.Paths, t.Lock)
+            .RunAsync(new(OperationMode.Copy, t.Left, ["Box"], inner), new Recorder([]), CancellationToken.None).WaitAsync(Deadline);
+        Assert.Equal(["Box: a folder cannot go into itself"], into.Problems);
+        Assert.Equal(0, into.Done);
+        Directory.Delete(junction);
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task EmptyFoldersCountTowardsTheLimitAndOddNamesAreRefused()
+    {
+        using var t = await Folders.StartAsync();
+        for (var i = 0; i < 4; i++) Directory.CreateDirectory(Path.Combine(t.Left, "Tree", $"e{i}"));
+        var result = await new QueueFileTransferService(t.Paths, t.Lock, maximumFiles: 3)
+            .RunAsync(new(OperationMode.Copy, t.Left, ["Tree"], t.Right), new Recorder([]), CancellationToken.None).WaitAsync(Deadline);
+        Assert.StartsWith("The selection holds more than 3", Assert.Single(result.Problems));
+        Assert.Empty(Directory.GetFileSystemEntries(t.Right));
+
+        var odd = await t.RunAsync(new(OperationMode.Copy, Path.Combine(t.Left, "Tree"), ["..", "."], t.Right));
+        Assert.Equal(["..: not a file name in this folder", ".: not a file name in this folder"], odd.Problems);
+        Assert.Empty(Directory.GetFileSystemEntries(t.Right));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task StopBeforeTheCopyStartsLeavesNothingQueued()
+    {
+        using var t = await Folders.StartAsync();
+        for (var i = 0; i < 5; i++) t.Write("Left", $@"Set\f{i}.txt", "x");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        var result = await t.RunAsync(new(OperationMode.Copy, t.Left, ["Set"], t.Right), stop.Token);
+        Assert.True(result.Stopped);
+        Assert.Equal(0, result.Done);
+        Assert.Empty(Directory.GetFileSystemEntries(t.Right));
+        Assert.DoesNotContain(await new SqliteTransferQueueStore(t.Paths).LoadAsync(CancellationToken.None),
+            item => item.State is TransferState.Queued or TransferState.Running or TransferState.Paused);
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task ASelectionOverTheFileLimitIsRefusedBeforeAnythingIsCopied()
+    {
+        using var t = await Folders.StartAsync();
+        for (var i = 0; i < 4; i++) t.Write("Left", $@"Many\f{i}.txt", "x");
+        var result = await new QueueFileTransferService(t.Paths, t.Lock, maximumFiles: 3)
+            .RunAsync(new(OperationMode.Copy, t.Left, ["Many"], t.Right), new Recorder([]), CancellationToken.None).WaitAsync(Deadline);
+        Assert.Equal(0, result.Done);
+        Assert.StartsWith("The selection holds more than 3 files and folders.", Assert.Single(result.Problems));
+        Assert.Empty(Directory.GetFileSystemEntries(t.Right));
     }
 
     [Fact]
@@ -220,7 +339,9 @@ public sealed class FilesTransferTests
         var text = FilesTransferViewModel.Describe(new(OperationMode.Copy, 3, ["x", "y"], ["z: access denied"], 1, Stopped: true));
         Assert.Equal("Copied 3 files, each checked against the original. Stopped before the rest. " +
             "2 files already exist in the other folder and were left alone. Choose what to do with them on the Transfers page. " +
-            "1 folder was skipped: only files can be copied for now. 1 file had a problem; see below.", text);
+            "That includes 1 folder and everything in it. 1 file had a problem; see below.", text);
+        Assert.EndsWith("That includes 2 folders and everything in them. A moved folder is removed once nothing is left in it.",
+            FilesTransferViewModel.Describe(new(OperationMode.Move, 4, [], [], 2)));
         Assert.Equal("No files were moved.", FilesTransferViewModel.Describe(new(OperationMode.Move, 0, [], [], 0)));
     }
 
