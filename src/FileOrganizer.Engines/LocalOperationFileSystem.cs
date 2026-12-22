@@ -60,6 +60,19 @@ public sealed class LocalOperationFileSystem : ITransferFileSystem
 
     public string ResolveDestination(string destinationKey) => scope.Resolve(destinationKey);
 
+    public bool Covers(string key)
+    {
+        try
+        {
+            scope.RootOf(Path.GetFullPath(key));
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
     public Task<bool> DestinationTakenAsync(string destinationKey, CancellationToken token) =>
         Task.Run(() => Taken(scope.Resolve(destinationKey)), token);
 
