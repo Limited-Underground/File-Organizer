@@ -116,8 +116,9 @@ internal sealed class FilesTransferViewModel(IFileTransferService service) : INo
         if (result.Stopped) parts.Add("Stopped before the rest.");
         if (result.Conflicts.Count > 0)
             parts.Add($"{Count(result.Conflicts.Count)} already {(result.Conflicts.Count == 1 ? "exists" : "exist")} in the other folder and {(result.Conflicts.Count == 1 ? "was" : "were")} left alone. Choose what to do with {(result.Conflicts.Count == 1 ? "it" : "them")} on the Transfers page.");
-        if (result.SkippedFolders > 0)
-            parts.Add($"{result.SkippedFolders.ToString("N0", CultureInfo.CurrentCulture)} {(result.SkippedFolders == 1 ? "folder was" : "folders were")} skipped: only files can be {(copy ? "copied" : "moved")} for now.");
+        if (result.Folders > 0)
+            parts.Add($"That includes {result.Folders.ToString("N0", CultureInfo.CurrentCulture)} {(result.Folders == 1 ? "folder" : "folders")} and everything in {(result.Folders == 1 ? "it" : "them")}." +
+                (copy ? string.Empty : " A moved folder is removed once nothing is left in it."));
         if (result.Problems.Count > 0) parts.Add($"{Count(result.Problems.Count)} had a problem; see below.");
         return string.Join(" ", parts);
     }

@@ -171,8 +171,8 @@ internal sealed class FilesView : Grid, IDisposable
             AutomationProperties.SetName(open, $"{side} pane open selected folder");
             AutomationProperties.SetName(copyOut, $"{side} pane copy selected files to the other pane");
             AutomationProperties.SetName(moveOut, $"{side} pane move selected files to the other pane");
-            ToolTip.SetTip(copyOut, "Copies the selected files into the folder shown in the other pane. Every copy is checked against the original.");
-            ToolTip.SetTip(moveOut, "Moves the selected files into the folder shown in the other pane. Each original is kept in a hidden .file-organizer-retained folder.");
+            ToolTip.SetTip(copyOut, "Copies the selected files and folders into the folder shown in the other pane. Every copy is checked against the original.");
+            ToolTip.SetTip(moveOut, "Moves the selected files and folders into the folder shown in the other pane. Each original file is kept in a hidden .file-organizer-retained folder.");
             copyOut.Click += async (_, _) => { if (!disposed && transfer is not null) await transfer(OperationMode.Copy); };
             moveOut.Click += async (_, _) => { if (!disposed && transfer is not null) await transfer(OperationMode.Move); };
             AutomationProperties.SetName(sort, $"{side} pane sort column");
