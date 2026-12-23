@@ -190,6 +190,7 @@ internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock 
                 item.State == TransferState.Running ? Path.GetRelativePath(source, item.Request.SourceKey) : null));
         }
         queue.ItemChanged += OnChanged;
+        var times = TransferTimes.Read(items.Select(entry => entry.Item));
         // Stop pauses the queue at the next chunk boundary instead of cancelling the run mid-file;
         // the paused and unstarted files are then taken out of the queue below.
         using (token.Register(queue.Pause))
@@ -202,6 +203,8 @@ internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock 
         var finished = 0;
         var conflicts = new List<string>();
         var final = queue.Items.ToDictionary(i => i.Id);
+        var untimed = TransferTimes.Apply(scope, items.Select(entry => final[entry.Item.Id]), times);
+        if (untimed > 0) problems.Add($"{untimed} file(s) arrived, but the original \"last changed\" time could not be kept on {(untimed == 1 ? "it" : "them")}.");
         foreach (var (planned, name) in items)
         {
             var item = final[planned.Id];

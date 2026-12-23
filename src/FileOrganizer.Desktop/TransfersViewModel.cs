@@ -134,6 +134,7 @@ internal sealed class TransfersViewModel(ITransfersService service) : INotifyPro
         if (result.Paused) parts.Add("Paused. Select the paused files and press Continue to go on.");
         else if (result.StillWaiting > 0) parts.Add($"{Files(result.StillWaiting)} still waiting.");
         if (result.Problems > 0) parts.Add($"{Files(result.Problems)} had a problem; see the list.");
+        if (result.TimesNotKept > 0) parts.Add($"The original \"last changed\" time could not be kept on {Files(result.TimesNotKept)}.");
         return parts.Count == 0 ? "Nothing changed." : string.Join(" ", parts);
     }
 
