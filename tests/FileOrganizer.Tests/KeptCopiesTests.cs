@@ -9,7 +9,7 @@ using Xunit;
 
 namespace FileOrganizer.Tests;
 
-/// <summary>The Kept copies page lists kept older copies and changes nothing. All folders are generated test folders.</summary>
+/// <summary>The Kept copies page lists kept older copies and puts one back without overwriting anything. All folders are generated test folders.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class KeptCopiesTests
 {
@@ -132,6 +132,96 @@ public sealed class KeptCopiesTests
             .Select(e => e.FullName + "|" + (e is FileInfo f ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f.FullName))) : "dir"))
             .Order(StringComparer.Ordinal);
         return string.Join("\n", entries);
+    }
+
+    // ---- Put back (#48 part 2) ----
+
+    /// <summary>Moves Left\&lt;relative&gt; to Right through the Files page, leaving a kept original, and lists it.</summary>
+    private static async Task<(FilesTransferTests.Folders T, KeptCopy Kept, KeptCopyRestorer Restorer, FilesTransferLedger Ledger)> MovedAsync(string top, string relative)
+    {
+        var t = await FilesTransferTests.Folders.StartAsync();
+        t.Write("Left", relative, "kept version");
+        File.SetLastWriteTimeUtc(Path.Combine(t.Left, relative), Then);
+        var ledger = new FilesTransferLedger(t.Paths);
+        var files = new QueueFileTransferService(t.Paths, t.Lock, ledger);
+        var moved = await files.RunAsync(new(OperationMode.Move, t.Left, [top], t.Right), new FilesTransferTests.Recorder([]), CancellationToken.None);
+        Assert.Equal(1, moved.Done);
+        var scan = await new KeptCopyScanner(new SqliteTransferQueueStore(t.Paths), new MemoryJobs()).ScanAsync(CancellationToken.None);
+        var kept = Assert.Single(scan.Copies);
+        Assert.Equal(Path.Combine(t.Left, relative), kept.OriginalPath);
+        return (t, kept, new KeptCopyRestorer(files), ledger);
+    }
+
+    private static readonly DateTime Then = new(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+
+    private static Task<FileTransferResult> Restore(KeptCopyRestorer restorer, KeptCopy kept) =>
+        restorer.RestoreAsync(kept, new FilesTransferTests.Recorder([]), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [Fact]
+    public async Task PutBackCopiesTheKeptCopyToWhereItCameFromAndKeepsIt()
+    {
+        var (t, kept, restorer, _) = await MovedAsync("plan.md", "plan.md");
+        using var _ = t;
+
+        var result = await Restore(restorer, kept);
+
+        Assert.Equal((1, 0), (result.Done, result.Problems.Count));
+        Assert.Equal("kept version", File.ReadAllText(Path.Combine(t.Left, "plan.md")));
+        Assert.Equal(Then, File.GetLastWriteTimeUtc(Path.Combine(t.Left, "plan.md")));
+        Assert.Equal("kept version", File.ReadAllText(kept.Path));
+        Assert.Equal("kept version", File.ReadAllText(Path.Combine(t.Right, "plan.md")));
+        Assert.Contains("still here", KeptCopiesViewModel.DescribeRestore(kept, result), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PutBackNeverOverwritesAFileAlreadyThereAndWaitsOnTheTransfersPage()
+    {
+        var (t, kept, restorer, ledger) = await MovedAsync("plan.md", "plan.md");
+        using var _ = t;
+        t.Write("Left", "plan.md", "newer file");
+
+        var result = await Restore(restorer, kept);
+
+        Assert.Equal(["plan.md"], result.Conflicts);
+        Assert.Equal("newer file", File.ReadAllText(Path.Combine(t.Left, "plan.md")));
+        Assert.Equal("kept version", File.ReadAllText(kept.Path));
+        var waiting = Assert.Single(await new QueueTransfersService(t.Paths, t.Lock, ledger).ListAsync(CancellationToken.None));
+        Assert.Equal((TransferState.Conflict, t.Left), (waiting.State, waiting.ToFolder));
+        Assert.Contains("Transfers page", KeptCopiesViewModel.DescribeRestore(kept, result), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PutBackMakesAGoneFolderAgainButNeverThroughALink()
+    {
+        var (t, kept, restorer, _) = await MovedAsync("Trip", Path.Combine("Trip", "Day 1", "photo.jpg"));
+        using var _ = t;
+        Assert.False(Directory.Exists(Path.Combine(t.Left, "Trip"))); // A moved folder is removed once empty.
+
+        var result = await Restore(restorer, kept);
+        Assert.Equal(1, result.Done);
+        Assert.Equal("kept version", File.ReadAllText(Path.Combine(t.Left, "Trip", "Day 1", "photo.jpg")));
+
+        // Again, with the folder gone and a junction now where "Trip" was: nothing is made or copied outside.
+        Directory.Delete(Path.Combine(t.Left, "Trip"), recursive: true);
+        var outside = Directory.CreateDirectory(Path.Combine(t.Right, "..", "Outside")).FullName;
+        TransferQueueTests.MakeJunction(Path.Combine(t.Left, "Trip"), outside);
+        var refused = await Restore(restorer, kept);
+        Assert.Equal(0, refused.Done);
+        Assert.NotEmpty(refused.Problems);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(outside));
+    }
+
+    [Fact]
+    public async Task ACopyWithNoRecordedOriginCannotBePutBack()
+    {
+        var copy = new KeptCopy(@"C:\x\.file-organizer-retained\1\a.txt", "a.txt", @"C:\x\.file-organizer-retained", KeptReason.Moved, null, DateTime.UtcNow, 1);
+        var model = new KeptCopiesViewModel(new FakeSource(null), new KeptCopyRestorer(new QueueFileTransferService(new AppDataPaths(@"C:\none"), new TransferLock())));
+        Assert.False(model.CanRestore(copy));
+        Assert.True(model.CanRestore(copy with { OriginalPath = @"C:\x\a.txt" }));
+        Assert.False(new KeptCopiesViewModel(new FakeSource(null)).CanRestore(copy with { OriginalPath = @"C:\x\a.txt" }));
+        var result = await new KeptCopyRestorer(new QueueFileTransferService(new AppDataPaths(@"C:\none"), new TransferLock())).RestoreAsync(copy, new FilesTransferTests.Recorder([]), CancellationToken.None);
+        Assert.Equal(0, result.Done);
+        Assert.Contains("not recorded", Assert.Single(result.Problems), StringComparison.Ordinal);
     }
 
     private sealed class MemoryJobs(params BackupJob[] jobs) : IBackupJobStore

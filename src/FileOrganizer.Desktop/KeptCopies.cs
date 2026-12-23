@@ -137,3 +137,55 @@ internal sealed class KeptCopyScanner(ITransferQueueStore transfers, IBackupJobS
 
     private static bool IsLink(FileSystemInfo entry) => (entry.Attributes & FileAttributes.ReparsePoint) != 0;
 }
+
+internal interface IKeptCopyRestorer
+{
+    Task<FileTransferResult> RestoreAsync(KeptCopy copy, IProgress<FileTransferProgress> progress, CancellationToken token);
+}
+
+/// <summary>
+/// Puts a kept copy back where it came from by copying it through the checked transfer queue, so
+/// the copy is verified, keeps its time, and a file already at that name is never overwritten: it
+/// waits on the Transfers page for Skip, Keep both or Replace. The kept copy itself stays where it is.
+/// </summary>
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+internal sealed class KeptCopyRestorer(IFileTransferService files, string retentionFolderName = FileOrganizer.Engines.LocalFileScope.DefaultRetentionFolder)
+    : IKeptCopyRestorer
+{
+    public Task<FileTransferResult> RestoreAsync(KeptCopy copy, IProgress<FileTransferProgress> progress, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(copy);
+        if (copy.OriginalPath is null) return Problem("Where this copy came from is not recorded, so it cannot be put back automatically. Use Open folder to copy it yourself.");
+        if (!File.Exists(copy.Path)) return Problem("The kept copy is no longer there. Press Refresh.");
+        string folder;
+        try
+        {
+            var original = Path.GetFullPath(copy.OriginalPath);
+            folder = Path.GetDirectoryName(original)!;
+            if (!Path.GetFileName(original).Equals(copy.Name, StringComparison.OrdinalIgnoreCase))
+                return Problem("The kept copy's name does not match its record, so it was not put back.");
+            if (folder.Split(Path.DirectorySeparatorChar).Any(part => part.Equals(retentionFolderName, StringComparison.OrdinalIgnoreCase)))
+                return Problem("The original place is inside a kept-copies folder, so it was not put back.");
+            if (!Directory.Exists(folder)) MakeFolder(folder, copy.Name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return Problem("The original folder is missing and could not be made again (it may be on a drive that is not connected, or reached through a link).");
+        }
+        return files.RunAsync(new FileTransferRequest(FileOrganizer.Application.OperationMode.Copy, Path.GetDirectoryName(copy.Path)!, [copy.Name], folder), progress, token);
+    }
+
+    // A moved folder is removed once empty, so its original folder may be gone. It is made again only
+    // below an existing folder and never through a link or junction.
+    private static void MakeFolder(string folder, string name)
+    {
+        var existing = Path.GetDirectoryName(folder);
+        while (existing is not null && !Directory.Exists(existing)) existing = Path.GetDirectoryName(existing);
+        if (existing is null) throw new DirectoryNotFoundException("No part of the original folder exists.");
+        new FileOrganizer.Engines.LocalFileScope([existing]).Resolve(Path.Combine(folder, name));
+        Directory.CreateDirectory(folder);
+    }
+
+    private static Task<FileTransferResult> Problem(string text) =>
+        Task.FromResult(new FileTransferResult(FileOrganizer.Application.OperationMode.Copy, 0, [], [text], 0));
+}
