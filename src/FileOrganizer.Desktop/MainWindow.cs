@@ -275,7 +275,8 @@ internal sealed class MainWindow : Window
                     logger: runtime.Loggers.CreateLogger("FileOrganizer.Desktop.BackupScheduler"));
                 backupsView = new BackupsView(backups);
                 backupsHost.Content = backupsView;
-                kept = new KeptCopiesViewModel(new KeptCopyScanner(new SqliteTransferQueueStore(paths), new JsonBackupJobStore(paths)));
+                kept = new KeptCopiesViewModel(new KeptCopyScanner(new SqliteTransferQueueStore(paths), new JsonBackupJobStore(paths)),
+                    new KeptCopyRestorer(new QueueFileTransferService(paths, transferLock, ledger)));
                 keptView = new KeptCopiesView(kept);
                 keptHost.Content = keptView;
                 // A registered backup drive starts its job when it is plugged in (and unlocked) while the app runs.

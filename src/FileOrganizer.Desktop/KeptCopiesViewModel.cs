@@ -3,11 +3,15 @@ using System.Globalization;
 
 namespace FileOrganizer.Desktop;
 
-/// <summary>The Kept copies page: a read-only list of the older copies File Organizer has kept.</summary>
-internal sealed class KeptCopiesViewModel(IKeptCopySource source) : INotifyPropertyChanged
+/// <summary>
+/// The Kept copies page: lists the older copies File Organizer has kept, and puts one back where it
+/// came from. Nothing here removes or overwrites a file.
+/// </summary>
+internal sealed class KeptCopiesViewModel(IKeptCopySource source, IKeptCopyRestorer? restorer = null) : INotifyPropertyChanged
 {
     private IReadOnlyList<KeptCopy> copies = [];
     private bool isLoading;
+    private bool isRestoring;
     private string summary = string.Empty;
     private string message = string.Empty;
     private bool messageIsProblem;
@@ -16,6 +20,46 @@ internal sealed class KeptCopiesViewModel(IKeptCopySource source) : INotifyPrope
 
     public IReadOnlyList<KeptCopy> Copies => copies;
     public bool IsLoading => isLoading;
+    public bool IsRestoring => isRestoring;
+
+    public bool CanRestore(KeptCopy? copy) => restorer is not null && copy?.OriginalPath is not null && !isRestoring && !isLoading;
+
+    public async Task RestoreAsync(KeptCopy copy, CancellationToken token = default)
+    {
+        if (!CanRestore(copy)) return;
+        isRestoring = true;
+        Say($"Putting {copy.Name} back…", problem: false);
+        Changed(nameof(IsRestoring));
+        try
+        {
+            var result = await restorer!.RestoreAsync(copy, new Progress<FileTransferProgress>(update =>
+            {
+                if (update.Waiting) Say($"Waiting for another copy or backup to finish before putting {copy.Name} back…", problem: false);
+            }), token);
+            Say(DescribeRestore(copy, result), problem: result.Problems.Count > 0 || result.Stopped);
+        }
+        catch (OperationCanceledException) { Say("Stopped. Nothing was put back.", problem: true); }
+        catch (Exception ex)
+        {
+            Say($"{copy.Name} could not be put back ({ex.GetType().Name}). The kept copy was not changed.", problem: true);
+        }
+        finally
+        {
+            isRestoring = false;
+            Changed(nameof(IsRestoring));
+        }
+    }
+
+    internal static string DescribeRestore(KeptCopy copy, FileTransferResult result)
+    {
+        if (result.Done > 0)
+            return $"{copy.Name} is back at {copy.OriginalPath}, checked against the kept copy. The kept copy is still here.";
+        if (result.Conflicts.Count > 0)
+            return $"A file named {copy.Name} is already at {Path.GetDirectoryName(copy.OriginalPath)}, so nothing was overwritten. " +
+                "It waits on the Transfers page: choose Skip, Keep both or Replace (Replace keeps the current file as a kept copy).";
+        if (result.Stopped) return "Stopped. Nothing was put back.";
+        return result.Problems.Count > 0 ? $"{copy.Name} was not put back: {string.Join(" ", result.Problems)}" : $"{copy.Name} was not put back.";
+    }
     public string Summary => summary;
     public string Message => message;
     public bool MessageIsProblem => messageIsProblem;
