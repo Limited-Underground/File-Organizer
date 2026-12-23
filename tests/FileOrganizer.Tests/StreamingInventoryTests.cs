@@ -226,7 +226,7 @@ public sealed class StreamingInventoryTests
         using (var lease = ProfileLease.Acquire(session.Paths))
         {
             var ioRetries = new List<int>();
-            var state = await ReadStateAfterKillAsync(session.Paths, ioRetries);
+            var state = await ReadAfterKill.RetryAsync(() => new SqliteInventoryStore(session.Paths).ReadStateAsync(CancellationToken.None), ioRetries);
             var run = Assert.Single(state.Runs, item => item.GenerationId == paused.GenerationId);
             Assert.Equal(InventoryRunStatus.Running, run.Status);
             Assert.Equal(paused.CapturedEntries, run.CommittedEntries);
@@ -307,31 +307,5 @@ public sealed class StreamingInventoryTests
     private sealed class ProgressAction(Action<InventoryCaptureProgress> action) : IProgress<InventoryCaptureProgress>
     {
         public void Report(InventoryCaptureProgress value) => action(value);
-    }
-
-    /// <summary>
-    /// The first read after the kill makes SQLite recover the killed writer's WAL, which resets the
-    /// shared-memory index file (-shm). On Windows the killed process's mapped view of that file can
-    /// stay attached for a moment after the process has exited, and the reset then fails as
-    /// SQLITE_IOERR (10); SQLite does not retry that case. The product never reopens a database
-    /// milliseconds after another process was killed, so only this test waits: it retries only on
-    /// I/O error 10, for at most 10 seconds, and records each extended code it saw.
-    /// </summary>
-    private static async Task<InventoryIndexState> ReadStateAfterKillAsync(AppDataPaths paths, List<int> ioRetries)
-    {
-        var clock = Stopwatch.StartNew();
-        while (true)
-        {
-            try { return await new SqliteInventoryStore(paths).ReadStateAsync(CancellationToken.None); }
-            catch (InventoryIndexException error) when (error.Code == "inventory.unavailable" &&
-                error.InnerException is SqliteException io && (io.SqliteErrorCode & 0xff) == 10)
-            {
-                ioRetries.Add(io.SqliteExtendedErrorCode);
-                if (clock.Elapsed > TimeSpan.FromSeconds(10))
-                    throw new InvalidOperationException(
-                        $"SQLite I/O error persisted after the child exited; extended codes seen: {string.Join(",", ioRetries)}", error);
-                await Task.Delay(TimeSpan.FromMilliseconds(250));
-            }
-        }
     }
 }

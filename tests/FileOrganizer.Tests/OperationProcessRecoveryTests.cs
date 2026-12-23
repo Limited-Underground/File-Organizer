@@ -63,11 +63,12 @@ public sealed class OperationProcessRecoveryTests
         }
 
         OperationSnapshot interrupted;
+        var ioRetries = new List<int>();
         using (var lease = ProfileLease.Acquire(session.Paths))
         {
             session.ValidateProfileBoundary();
             interrupted = OperationFileFixture.OpenSession(session).Observe();
-            var records = await new SqliteOperationJournal(session.Paths).ReadAsync(id, CancellationToken.None);
+            var records = await ReadAfterKill.RetryAsync(() => new SqliteOperationJournal(session.Paths).ReadAsync(id, CancellationToken.None), ioRetries);
             Assert.Equal(OperationRecordKind.Intent, records[^1].Kind);
             Assert.Equal(boundary, records[^1].Boundary);
             Assert.Equal(plan.ExpectedSource, interrupted.Source ?? interrupted.RetainedSource);
@@ -97,7 +98,7 @@ public sealed class OperationProcessRecoveryTests
             else Assert.Null(interrupted.RetainedSource);
         }
         session.WriteReceipt("killed-observation.json", JsonSerializer.SerializeToUtf8Bytes(new
-            { Boundary = boundary.ToString(), ProcessId = killedPid, ExitCode = killedExit, State = interrupted }));
+            { Boundary = boundary.ToString(), ProcessId = killedPid, ExitCode = killedExit, State = interrupted, IoRetries = ioRetries }));
 
         using (var child = StartChild(session, "resume"))
         {
