@@ -2,6 +2,8 @@
 
 This file is for maintainers and AI agents. Outside contributors start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
+On the maintainer's PC this repository sits in the Limited Underground workspace. Its rules in `C:\Projects\LimitedUnderground\AGENTS.md` come first, including the device register; where this file disagrees, the workspace file wins and this file should be corrected.
+
 ## Before you start
 
 - Maintainers keep their status and decisions outside this repository. Check the GitHub issue and the current state of `main` before work.
