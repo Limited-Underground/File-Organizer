@@ -101,7 +101,8 @@ public sealed class InventoryProcessTests
         session.ValidateProfileBoundary();
         using (var lease = ProfileLease.Acquire(session.Paths))
         {
-            var state = await new SqliteInventoryStore(session.Paths).ReadStateAsync(CancellationToken.None);
+            var ioRetries = new List<int>();
+            var state = await ReadAfterKill.RetryAsync(() => new SqliteInventoryStore(session.Paths).ReadStateAsync(CancellationToken.None), ioRetries);
             var running = Assert.Single(state.Runs, run => run.GenerationId == paused.GenerationId);
             Assert.Equal(InventoryRunStatus.Running, running.Status); // No graceful cancellation ran.
             Assert.Equal(2, running.CommittedEntries);
@@ -111,7 +112,7 @@ public sealed class InventoryProcessTests
             session.WriteReceipt("killed-observation.json", JsonSerializer.SerializeToUtf8Bytes(new
             {
                 killedProcessId, killedExitCode, running, previousPublishedGeneration = prior.GenerationId,
-                integrity = "ok", prefixEntries = 2,
+                integrity = "ok", prefixEntries = 2, ioRetries,
             }));
         }
 
