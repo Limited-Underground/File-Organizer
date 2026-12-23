@@ -84,7 +84,7 @@ internal sealed record WaitingTransfer(Guid Id, OperationMode Mode, string Name,
 internal enum TransferAction { Skip, KeepBoth, Replace, Retry, Continue, Remove }
 
 /// <summary>What one action did, counted over the items it touched.</summary>
-internal sealed record TransferActionResult(int Done, int Skipped, int Removed, int StillWaiting, int Problems, bool Paused);
+internal sealed record TransferActionResult(int Done, int Skipped, int Removed, int StillWaiting, int Problems, bool Paused, int TimesNotKept = 0);
 
 internal interface ITransfersService
 {
@@ -142,7 +142,7 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
             // Pause pressed while waiting for the queue: change nothing.
             lock (gate) if (pauseRequested) return new(0, 0, 0, chosen.Count, 0, true);
             var stored = (await new SqliteTransferQueueStore(paths).LoadAsync(token)).Where(item => chosen.Contains(item.Id)).ToList();
-            int done = 0, skipped = 0, removed = 0, waiting = 0, problems = 0;
+            int done = 0, skipped = 0, removed = 0, waiting = 0, problems = 0, untimed = 0;
             var paused = false;
             var finished = 0;
             // One queue per folder pair: the file scope is exactly the folders involved.
@@ -202,6 +202,7 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
                             item.State == TransferState.Running ? Path.GetFileName(item.Request.SourceKey) : null));
                     }
                     queue.ItemChanged += OnChanged;
+                    var times = TransferTimes.Read(queue.Items.Where(item => run.Contains(item.Id)));
                     lock (gate)
                     {
                         current = queue;
@@ -218,6 +219,7 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
                         }
                     }
                     paused = queue.IsPaused;
+                    untimed += TransferTimes.Apply(scope, queue.Items.Where(item => run.Contains(item.Id)), times);
                 }
                 foreach (var item in queue.Items.Where(item => groupIds.Contains(item.Id)))
                 {
@@ -233,7 +235,7 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
                     }
                 }
             }
-            return new(done, skipped, removed, waiting, problems, paused);
+            return new(done, skipped, removed, waiting, problems, paused, untimed);
         }
         finally { transfers.Gate.Release(); }
     }

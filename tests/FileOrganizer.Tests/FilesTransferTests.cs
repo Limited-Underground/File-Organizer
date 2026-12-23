@@ -47,6 +47,58 @@ public sealed class FilesTransferTests
 
     [Fact]
     [SupportedOSPlatform("windows")]
+    public async Task CopiesAndMovesKeepTheOriginalLastChangedTime()
+    {
+        using var t = await Folders.StartAsync();
+        var then = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+        var later = new DateTime(2011, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+        t.Write("Left", "a.txt", "copied");
+        t.Write("Left", Path.Combine("Photos", "Trip", "b.jpg"), "copied with its folder");
+        t.Write("Left", "c.txt", "moved");
+        File.SetLastWriteTimeUtc(Path.Combine(t.Left, "a.txt"), then);
+        File.SetLastWriteTimeUtc(Path.Combine(t.Left, "Photos", "Trip", "b.jpg"), later);
+        File.SetLastWriteTimeUtc(Path.Combine(t.Left, "c.txt"), then);
+
+        var copied = await t.RunAsync(new(OperationMode.Copy, t.Left, ["a.txt", "Photos"], t.Right));
+        var moved = await t.RunAsync(new(OperationMode.Move, t.Left, ["c.txt"], t.Right));
+
+        Assert.Equal((2, 1), (copied.Done, moved.Done));
+        Assert.Empty(copied.Problems.Concat(moved.Problems));
+        Assert.Equal(then, File.GetLastWriteTimeUtc(Path.Combine(t.Right, "a.txt")));
+        Assert.Equal(later, File.GetLastWriteTimeUtc(Path.Combine(t.Right, "Photos", "Trip", "b.jpg")));
+        Assert.Equal(then, File.GetLastWriteTimeUtc(Path.Combine(t.Right, "c.txt")));
+        Assert.Equal(then, File.GetLastWriteTimeUtc(Path.Combine(t.Left, "a.txt")));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AFileTimeIsNeverSetOutsideTheFolders()
+    {
+        var root = new TestWorkspace().Root;
+        var inside = Directory.CreateDirectory(Path.Combine(root, "Inside")).FullName;
+        var outside = Path.Combine(root, "outside.txt");
+        File.WriteAllText(outside, "not mine");
+        var before = File.GetLastWriteTimeUtc(outside);
+        var elsewhere = Directory.CreateDirectory(Path.Combine(root, "Elsewhere")).FullName;
+        var linked = Path.Combine(elsewhere, "linked.txt");
+        File.WriteAllText(linked, "not mine either");
+        TransferQueueTests.MakeJunction(Path.Combine(inside, "Link"), elsewhere);
+        var linkedBefore = File.GetLastWriteTimeUtc(linked);
+        File.WriteAllText(Path.Combine(inside, "mine.txt"), "four");
+        var scope = new FileOrganizer.Engines.LocalFileScope([inside]);
+        var then = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        Assert.Throws<UnauthorizedAccessException>(() => FileOrganizer.Engines.FileTimes.SetLastWrite(scope, outside, then));
+        var throughLink = Record.Exception(() => FileOrganizer.Engines.FileTimes.SetLastWrite(scope, Path.Combine(inside, "Link", "linked.txt"), then));
+        Assert.True(throughLink is IOException or UnauthorizedAccessException or ArgumentException, throughLink?.GetType().Name ?? "no error");
+        Assert.False(FileOrganizer.Engines.FileTimes.SetLastWrite(scope, Path.Combine(inside, "mine.txt"), then, expectedLength: 5));
+        Assert.Equal(before, File.GetLastWriteTimeUtc(outside));
+        Assert.Equal(linkedBefore, File.GetLastWriteTimeUtc(linked));
+        Assert.NotEqual(then, File.GetLastWriteTimeUtc(Path.Combine(inside, "mine.txt")));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
     public async Task AnExistingNameIsNeverOverwrittenAndWaitsAsAConflict()
     {
         using var t = await Folders.StartAsync();

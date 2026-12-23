@@ -61,6 +61,23 @@ public sealed class TransfersPageTests
 
     [Fact]
     [SupportedOSPlatform("windows")]
+    public async Task KeepBothAndReplaceKeepTheOriginalLastChangedTime()
+    {
+        foreach (var action in new[] { TransferAction.KeepBoth, TransferAction.Replace })
+        {
+            var (t, _, service, conflict) = await ConflictAsync();
+            using var _ = t;
+            var then = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(Path.Combine(t.Left, "a.txt"), then);
+            var result = await Act(service, action, conflict.Id);
+            Assert.Equal((1, 0, 0), (result.Done, result.Problems, result.TimesNotKept));
+            var name = action == TransferAction.KeepBoth ? "a (2).txt" : "a.txt";
+            Assert.Equal(then, File.GetLastWriteTimeUtc(Path.Combine(t.Right, name)));
+        }
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
     public async Task ReplacePutsTheNewFileInPlaceAndKeepsTheOldOne()
     {
         var (t, _, service, conflict) = await ConflictAsync();
@@ -149,6 +166,8 @@ public sealed class TransfersPageTests
     {
         using var t = await Folders.StartAsync();
         t.Write("Left", "a.txt", "alpha");
+        var then = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(Path.Combine(t.Left, "a.txt"), then);
         var ledger = new FilesTransferLedger(t.Paths);
         var queue = new TransferQueue(new SqliteTransferQueueStore(t.Paths), new SqliteOperationJournal(t.Paths),
             new LocalOperationFileSystem(new LocalFileScope([t.Left, t.Right])));
@@ -164,6 +183,7 @@ public sealed class TransfersPageTests
 
         Assert.Equal(1, result.Done);
         Assert.Equal("alpha", File.ReadAllText(Path.Combine(t.Right, "a.txt")));
+        Assert.Equal(then, File.GetLastWriteTimeUtc(Path.Combine(t.Right, "a.txt")));
         Assert.Empty(await service.ListAsync(CancellationToken.None));
         Assert.Empty(ledger.Load());
     }
