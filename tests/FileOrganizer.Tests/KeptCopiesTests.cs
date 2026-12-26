@@ -224,6 +224,225 @@ public sealed class KeptCopiesTests
         Assert.Contains("not recorded", Assert.Single(result.Problems), StringComparison.Ordinal);
     }
 
+    // ---- Move to the Recycle Bin (#48 part 3) ----
+
+    private static KeptCopyCleaner Cleaner(FilesTransferTests.Folders t, FakeBin bin) => new(new SqliteTransferQueueStore(t.Paths), t.Lock, () => bin);
+
+    private static Task<KeptCopyCleanResult> Clean(IKeptCopyCleaner cleaner, params KeptCopy[] copies) =>
+        cleaner.CleanAsync(copies, new FilesTransferTests.Recorder([]), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [Fact]
+    public async Task CleanUpMovesAKeptCopyToTheRealRecycleBinAndNothingElse()
+    {
+        var (t, kept, _, _) = await MovedAsync("plan.md", "plan.md");
+        using var _ = t;
+        var bin = new RecordingBin();
+        var result = await Clean(new KeptCopyCleaner(new SqliteTransferQueueStore(t.Paths), t.Lock, () => bin), kept);
+
+        var recycled = Assert.Single(bin.Results);
+        try
+        {
+            Assert.Equal((RecycleOutcome.Recycled, 1, kept.Bytes), (recycled.Outcome, result.Recycled, result.Bytes));
+            Assert.Empty(result.Problems);
+            Assert.False(File.Exists(kept.Path));
+            Assert.Contains("$RECYCLE.BIN", recycled.RecycledPath, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("kept version", File.ReadAllText(recycled.RecycledPath!));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(kept.RetentionFolder)); // The empty id folder is gone, its parent stays.
+            Assert.Equal("kept version", File.ReadAllText(Path.Combine(t.Right, "plan.md")));
+        }
+        finally
+        {
+            // Take this test's own file, and the record Windows keeps beside it, out of the bin again.
+            if (recycled.RecycledPath is { } path && Path.GetFileName(path).StartsWith("$R", StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(path);
+                File.Delete(Path.Combine(Path.GetDirectoryName(path)!, "$I" + Path.GetFileName(path)[2..]));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(RecycleOutcome.NoRecycleBin, "without a Recycle Bin")]
+    [InlineData(RecycleOutcome.NotEnoughRoom, "too big")]
+    [InlineData(RecycleOutcome.Failed, "in use")]
+    public async Task ACopyThatCannotBeRecycledStaysAndIsReported(RecycleOutcome outcome, string reason)
+    {
+        var (t, kept, _, _) = await MovedAsync("plan.md", "plan.md");
+        using var _ = t;
+        var result = await Clean(Cleaner(t, new FakeBin(outcome)), kept);
+        Assert.Equal(0, result.Recycled);
+        Assert.Contains(reason, Assert.Single(result.Problems), StringComparison.Ordinal);
+        Assert.Equal("kept version", File.ReadAllText(kept.Path));
+    }
+
+    [Fact]
+    public async Task ACopyAnUnfinishedTransferNeedsAChangedCopyAndAnyOtherFileAreNeverSentToTheBin()
+    {
+        var (t, kept, _, _) = await MovedAsync("plan.md", "plan.md");
+        using var _ = t;
+        t.Write("Left", "mine.txt", "not a kept copy");
+        var mine = Path.Combine(t.Left, "mine.txt");
+        var bin = new FakeBin(RecycleOutcome.Recycled);
+
+        var refused = await Clean(Cleaner(t, bin), kept with { Bytes = kept.Bytes + 1 }, kept with { Path = mine, Name = "mine.txt", Bytes = new FileInfo(mine).Length });
+        Assert.Equal((0, 2), (refused.Recycled, refused.Problems.Count));
+
+        var store = new SqliteTransferQueueStore(t.Paths);
+        var item = Assert.Single(await store.LoadAsync(CancellationToken.None));
+        foreach (var unfinished in new[] { item with { State = TransferState.NeedsAttention }, item with { State = TransferState.Failed }, item with { State = TransferState.Completed, RecoveryPending = true } })
+        {
+            await store.SaveAsync(unfinished, CancellationToken.None);
+            Assert.Contains("still needed", Assert.Single((await Clean(Cleaner(t, bin), kept)).Problems), StringComparison.Ordinal);
+        }
+        Assert.Empty(bin.Paths);
+    }
+
+    [Fact]
+    public async Task AReplacedCopyKeptUnderASecondIdIsProtectedAndListedWithItsOrigin()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var newer = t.Source("report.pdf", 3000);
+        var taken = t.Dest("report.pdf");
+        File.WriteAllText(taken, "older report");
+        var queued = await t.Queue.AddAsync(new(newer, taken, OperationMode.Copy, ConflictChoice.Replace));
+        // An earlier try left a file in the usual place, so the older file is kept under another id.
+        var first = Path.Combine(t.DestinationRoot, LocalFileScope.DefaultRetentionFolder, queued.Id.ToString("N"), "replaced", "report.pdf");
+        Directory.CreateDirectory(Path.GetDirectoryName(first)!);
+        File.WriteAllText(first, "earlier try");
+        await t.Queue.RunAsync();
+        var item = t.Item(queued.Id);
+        Assert.Equal(TransferState.Completed, item.State);
+        Assert.NotEqual(item.Id, item.Plan!.Replacement!.SlotId);
+        var copies = (await Scanner(t.Paths).ScanAsync(CancellationToken.None)).Copies;
+        Assert.Equal(2, copies.Count);
+        Assert.All(copies, copy => Assert.Equal(taken, copy.OriginalPath));
+
+        await new SqliteTransferQueueStore(t.Paths).SaveAsync(item with { State = TransferState.NeedsAttention, RecoveryPending = true }, CancellationToken.None);
+        var bin = new FakeBin(RecycleOutcome.Recycled);
+        var result = await Clean(new KeptCopyCleaner(new SqliteTransferQueueStore(t.Paths), new TransferLock(), () => bin), [.. copies]);
+        Assert.Contains("2 files: still needed", Assert.Single(result.Problems), StringComparison.Ordinal);
+        Assert.Empty(bin.Paths);
+    }
+
+    [Fact]
+    public void TheRealBinLeavesAFileWindowsWouldDeleteForGoodOrThatDoesNotFit()
+    {
+        var root = new TestWorkspace().Root;
+        var inside = Directory.CreateDirectory(Path.Combine(root, "Files")).FullName;
+        var file = Path.Combine(inside, "keep.txt");
+        File.WriteAllText(file, "four");
+
+        // Asks Windows itself for a permanent delete: the check just before it must stop it.
+        Assert.Equal(RecycleOutcome.NoRecycleBin, OnSta(() => new RecycleBin(_ => 1000, RecycleBin.PermanentFlags).Recycle(file).Outcome));
+        Assert.Equal(RecycleOutcome.NoRecycleBin, OnSta(() => new RecycleBin(_ => null).Recycle(file).Outcome));
+        Assert.Equal(RecycleOutcome.NotEnoughRoom, OnSta(() => new RecycleBin(_ => 3).Recycle(file).Outcome));
+        TransferQueueTests.MakeJunction(Path.Combine(root, "Link"), inside);
+        Assert.Throws<IOException>(() => OnSta(() => new RecycleBin(_ => 1000).Recycle(Path.Combine(root, "Link", "keep.txt")).Outcome));
+        Assert.Equal("four", File.ReadAllText(file));
+    }
+
+    private static T OnSta<T>(Func<T> work)
+    {
+        T result = default!;
+        Exception? error = null;
+        var thread = new Thread(() => { try { result = work(); } catch (Exception ex) { error = ex; } }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
+        if (error is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+        return result;
+    }
+
+    [Fact]
+    public async Task CleanUpStopsAtTheFirstFileWindowsDoesNotConfirm()
+    {
+        var (t, kept, _, _) = await MovedAsync("plan.md", "plan.md");
+        using var _ = t;
+        var bin = new FakeBin(RecycleOutcome.Unconfirmed);
+        var result = await Clean(Cleaner(t, bin), kept, kept);
+        Assert.True(result.Stopped);
+        Assert.Single(bin.Paths);
+        Assert.Contains("left the rest alone", Assert.Single(result.Problems), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CleanUpWaitsForARunningTransfer()
+    {
+        var (t, kept, _, _) = await MovedAsync("plan.md", "plan.md");
+        using var _ = t;
+        var bin = new FakeBin(RecycleOutcome.Failed);
+        await t.Lock.Gate.WaitAsync();
+        var running = Clean(Cleaner(t, bin), kept);
+        await Task.Delay(200);
+        Assert.False(running.IsCompleted);
+        Assert.Empty(bin.Paths);
+        t.Lock.Gate.Release();
+        await running;
+        Assert.Equal([kept.Path], bin.Paths);
+    }
+
+    [Fact]
+    public void RoomInTheBinIsNeverGuessedTooHigh()
+    {
+        const long mb = 1024 * 1024;
+        Assert.Null(RecycleBin.Room(1, 1000, null, 1000 * mb, 0));                 // Set to delete at once.
+        Assert.Equal(60 * mb, RecycleBin.Room(0, 100, null, 1000 * mb, 40 * mb));
+        Assert.Equal(0, RecycleBin.Room(0, 100, null, 1000 * mb, 400 * mb));       // Already over its size.
+        Assert.Equal(40 * mb, RecycleBin.Room(null, null, null, 1000 * mb, 0)); // No setting: 4% of the drive.
+        Assert.Equal(20 * mb, RecycleBin.Room(0, 100, 2, 1000 * mb, 0));     // A policy caps it lower.
+    }
+
+    [Fact]
+    public async Task ThePageCleansUpTheChosenCopiesThenListsTheRest()
+    {
+        var copy = new KeptCopy(@"C:\x\.file-organizer-retained\1\a.txt", "a.txt", @"C:\x\.file-organizer-retained", KeptReason.Moved, null, DateTime.UtcNow, 2048);
+        var cleaner = new FakeCleaner(new KeptCopyCleanResult(1, 2048, ["1 file: too big."]));
+        var model = new KeptCopiesViewModel(new FakeSource(new KeptCopyScan([], 1, false, [])), cleaner: cleaner);
+        Assert.False(model.CanClean(0));
+        Assert.True(model.CanClean(1));
+        Assert.False(new KeptCopiesViewModel(new FakeSource(null)).CanClean(1));
+
+        await model.CleanAsync([copy]);
+
+        Assert.Equal([copy], cleaner.Asked);
+        Assert.False(model.IsBusy);
+        Assert.Contains("1 file (", model.Message, StringComparison.Ordinal);
+        Assert.Contains("moved to the Recycle Bin", model.Message, StringComparison.Ordinal);
+        Assert.Contains("too big", model.Message, StringComparison.Ordinal);
+        Assert.True(model.MessageIsProblem);
+        Assert.StartsWith("No kept copies", model.Summary, StringComparison.Ordinal);
+        Assert.Contains("a.txt", KeptCopiesViewModel.ConfirmText([copy]), StringComparison.Ordinal);
+        Assert.Contains("2 kept copies", KeptCopiesViewModel.ConfirmText([copy, copy], CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    private sealed class RecordingBin : IRecycleBin
+    {
+        private readonly RecycleBin real = new();
+        public List<RecycleResult> Results { get; } = [];
+        public RecycleResult Recycle(string path)
+        {
+            var result = real.Recycle(path);
+            Results.Add(result);
+            return result;
+        }
+    }
+
+    private sealed class FakeBin(RecycleOutcome outcome) : IRecycleBin
+    {
+        public List<string> Paths { get; } = [];
+        public RecycleResult Recycle(string path) { Paths.Add(path); return new(outcome); }
+    }
+
+    private sealed class FakeCleaner(KeptCopyCleanResult result) : IKeptCopyCleaner
+    {
+        public IReadOnlyList<KeptCopy> Asked { get; private set; } = [];
+        public Task<KeptCopyCleanResult> CleanAsync(IReadOnlyList<KeptCopy> copies, IProgress<FileTransferProgress> progress, CancellationToken token)
+        {
+            Asked = copies;
+            return Task.FromResult(result);
+        }
+    }
+
     private sealed class MemoryJobs(params BackupJob[] jobs) : IBackupJobStore
     {
         public Exception? Failure { get; init; }

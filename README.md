@@ -11,13 +11,12 @@ File Organizer is in development. There is no installer or release yet.
 - **Runs in the background.** When a job starts by itself, closing the window asks whether to keep running in the background (an icon next to the clock) or exit. File Organizer then also starts at Windows sign-in, for your account only and without admin rights; the tray icon's menu turns that off. Opening File Organizer again shows the copy that is already running.
 - **Files.** Two independent panes for browsing local folders, with back, forward, up, sorting, multiple selection and keyboard shortcuts. Selected files and folders (with everything in them, up to 20,000 files) can be copied or moved between the panes through the verified queue, and keep their original "last changed" time; a moved folder is removed once nothing is left in it.
 - **Transfers.** Copies and moves that wait for a choice, failed or were paused are listed here: Skip, Keep both (a new name such as "report (2).txt") or Replace (the replaced file is kept), Retry, Continue, Pause, and Remove from list (no file is deleted).
-- **Kept copies.** A list of the older copies kept when a file was moved or a backup copy replaced. **Put back** copies one back to where it came from through the verified queue; a file already there is never overwritten (it waits on the Transfers page), and the kept copy stays.
+- **Kept copies.** A list of the older copies kept when a file was moved or a backup copy replaced. **Put back** copies one back to where it came from through the verified queue; a file already there is never overwritten (it waits on the Transfers page), and the kept copy stays. **Move to Recycle Bin** cleans up the ones you select; nothing is deleted permanently, so a copy stays where it is when its drive has no Recycle Bin or the bin has no room for it.
 
 Behind these pages, the app has a verified copy-and-move queue with a durable journal, so a transfer interrupted by a crash is recovered on the next start. It also has an inventory engine that records the contents of chosen folders in a local SQLite database, with saved search and generation comparison. These have no screens of their own yet.
 
 ## Not yet
 
-- Cleaning up kept copies (it will send them to the Windows Recycle Bin).
 - Indexing and search screens, an installer and a release.
 
 ## Build and run
