@@ -75,6 +75,7 @@ internal sealed class KeptCopyScanner(ITransferQueueStore transfers, IBackupJobS
         foreach (var item in items)
         {
             replaced[item.Id] = item;
+            if (item.Plan?.Replacement is { } replacement) replaced[replacement.SlotId] = item;
             if (item.OperationId is { } operation) moved[operation] = item;
         }
 

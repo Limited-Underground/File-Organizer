@@ -5,13 +5,14 @@ namespace FileOrganizer.Desktop;
 
 /// <summary>
 /// The Kept copies page: lists the older copies File Organizer has kept, and puts one back where it
-/// came from. Nothing here removes or overwrites a file.
+/// came from or moves chosen ones to the Recycle Bin. Nothing here overwrites or permanently deletes a file.
 /// </summary>
-internal sealed class KeptCopiesViewModel(IKeptCopySource source, IKeptCopyRestorer? restorer = null) : INotifyPropertyChanged
+internal sealed class KeptCopiesViewModel(IKeptCopySource source, IKeptCopyRestorer? restorer = null, IKeptCopyCleaner? cleaner = null) : INotifyPropertyChanged
 {
     private IReadOnlyList<KeptCopy> copies = [];
     private bool isLoading;
     private bool isRestoring;
+    private bool isCleaning;
     private string summary = string.Empty;
     private string message = string.Empty;
     private bool messageIsProblem;
@@ -21,8 +22,62 @@ internal sealed class KeptCopiesViewModel(IKeptCopySource source, IKeptCopyResto
     public IReadOnlyList<KeptCopy> Copies => copies;
     public bool IsLoading => isLoading;
     public bool IsRestoring => isRestoring;
+    public bool IsCleaning => isCleaning;
+    public bool IsBusy => isLoading || isRestoring || isCleaning;
 
-    public bool CanRestore(KeptCopy? copy) => restorer is not null && copy?.OriginalPath is not null && !isRestoring && !isLoading;
+    public bool CanRestore(KeptCopy? copy) => restorer is not null && copy?.OriginalPath is not null && !IsBusy;
+
+    public bool CanClean(int selected) => cleaner is not null && selected > 0 && !IsBusy;
+
+    /// <summary>Moves the chosen copies to the Recycle Bin, then lists what is left.</summary>
+    public async Task CleanAsync(IReadOnlyList<KeptCopy> chosen, CancellationToken token = default)
+    {
+        if (!CanClean(chosen.Count)) return;
+        isCleaning = true;
+        Say("Moving to the Recycle Bin…", problem: false);
+        Changed(nameof(IsCleaning));
+        string text;
+        var problem = true;
+        try
+        {
+            var result = await cleaner!.CleanAsync(chosen, new Progress<FileTransferProgress>(update =>
+            {
+                if (!isCleaning) return;
+                Say(update.Waiting ? "Waiting for another copy or backup to finish…"
+                    : $"Moving to the Recycle Bin: {(update.Done + 1).ToString("N0", CultureInfo.CurrentCulture)} of {update.Total.ToString("N0", CultureInfo.CurrentCulture)}…", problem: false);
+            }), token);
+            text = DescribeClean(result);
+            problem = result.Problems.Count > 0 || result.Stopped;
+        }
+        catch (OperationCanceledException) { text = "Stopped. Nothing was moved."; }
+        catch (Exception ex) { text = $"The clean-up stopped ({ex.GetType().Name}). Files already moved are in the Recycle Bin."; }
+        isCleaning = false;
+        Changed(nameof(IsCleaning));
+        await RefreshAsync(token);
+        Say(message.Length == 0 ? text : text + " " + message, problem || messageIsProblem);
+    }
+
+    internal static string DescribeClean(KeptCopyCleanResult result, IFormatProvider? culture = null)
+    {
+        culture ??= CultureInfo.CurrentCulture;
+        var parts = new List<string>
+        {
+            result.Recycled == 0 ? "Nothing was moved."
+                : $"{result.Recycled.ToString("N0", culture)} {(result.Recycled == 1 ? "file" : "files")} ({BackupReport.Size(result.Bytes, culture)}) moved to the Recycle Bin.",
+        };
+        if (result.Stopped) parts.Add("Stopped before the end.");
+        if (result.Problems.Count > 0) parts.Add("Not moved, or to check: " + string.Join(" ", result.Problems));
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>The question asked before a clean-up.</summary>
+    internal static string ConfirmText(IReadOnlyList<KeptCopy> chosen, IFormatProvider? culture = null)
+    {
+        culture ??= CultureInfo.CurrentCulture;
+        var one = chosen.Count == 1;
+        return $"Move {(one ? chosen[0].Name : chosen.Count.ToString("N0", culture) + " kept copies")} ({BackupReport.Size(chosen.Sum(copy => copy.Bytes), culture)}) to the Recycle Bin? " +
+            $"You can get {(one ? "it" : "them")} back from there until the bin is emptied. A copy that cannot go to the bin stays where it is.";
+    }
 
     public async Task RestoreAsync(KeptCopy copy, CancellationToken token = default)
     {
@@ -66,7 +121,7 @@ internal sealed class KeptCopiesViewModel(IKeptCopySource source, IKeptCopyResto
 
     public async Task RefreshAsync(CancellationToken token = default)
     {
-        if (isLoading) return;
+        if (IsBusy) return;
         isLoading = true;
         summary = "Looking for kept copies…";
         Changed(nameof(IsLoading), nameof(Summary));

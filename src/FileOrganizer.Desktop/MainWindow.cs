@@ -92,7 +92,7 @@ internal sealed class MainWindow : Window
         AddNavigation(navigation, "Transfers", "Copies and moves from the Files page that wait for a choice, failed or were paused. Select files, then choose what to do. Nothing is overwritten without a choice, and a replaced file is kept.");
         AddNavigation(navigation, "Backups", "Copy your folders to a backup folder or drive. Every copied file is checked against the original, and nothing at the backup is ever deleted.");
         // Inventory and Settings stay hidden until they do something useful (D-311).
-        AddNavigation(navigation, "Kept copies", "When File Organizer moves a file or replaces a backup copy, it keeps the earlier file in a hidden .file-organizer-retained folder. Nothing is removed automatically. This page lists them; restoring and cleaning up come in later versions.");
+        AddNavigation(navigation, "Kept copies", "When File Organizer moves a file or replaces a backup copy, it keeps the earlier file in a hidden .file-organizer-retained folder. Nothing is removed automatically. Put one back where it came from, or move the ones you no longer need to the Recycle Bin.");
         var sidebar = new Border { Background = new SolidColorBrush(Color.Parse("#1F2937")), Child = navigation };
         var main = new Grid { Margin = new Thickness(28), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto"), RowSpacing = 14 };
         main.Children.Add(new TextBlock { Text = "V1 DEVELOPMENT FOUNDATION", Foreground = Brushes.LightSkyBlue, FontSize = 12 });
@@ -276,7 +276,8 @@ internal sealed class MainWindow : Window
                 backupsView = new BackupsView(backups);
                 backupsHost.Content = backupsView;
                 kept = new KeptCopiesViewModel(new KeptCopyScanner(new SqliteTransferQueueStore(paths), new JsonBackupJobStore(paths)),
-                    new KeptCopyRestorer(new QueueFileTransferService(paths, transferLock, ledger)));
+                    new KeptCopyRestorer(new QueueFileTransferService(paths, transferLock, ledger)),
+                    new KeptCopyCleaner(new SqliteTransferQueueStore(paths), transferLock));
                 keptView = new KeptCopiesView(kept);
                 keptHost.Content = keptView;
                 // A registered backup drive starts its job when it is plugged in (and unlocked) while the app runs.
