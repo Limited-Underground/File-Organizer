@@ -164,21 +164,19 @@ internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock 
             }
         }
         var queue = new TransferQueue(new SqliteTransferQueueStore(paths), new SqliteOperationJournal(paths), new LocalOperationFileSystem(scope));
-        // Queueing is never cut off half-way by the token: Stop is checked between items, and the items
+        // Queueing is never cut off half-way by the token: Stop is checked between batches, and the items
         // already queued are then taken out again below, like any other unstarted item.
         await queue.LoadAsync(CancellationToken.None);
         var items = new List<(TransferItem Item, string Name)>();
-        var unrecorded = new List<Guid>();
-        foreach (var name in files)
+        foreach (var names in files.Chunk(TransferQueue.BatchSize))
         {
             if (token.IsCancellationRequested) break;
-            var item = await queue.AddAsync(new TransferRequest(Path.Combine(source, name), Path.Combine(destination, name), mode), CancellationToken.None);
-            items.Add((item, name));
-            unrecorded.Add(item.Id);
-            // Recorded in batches and before running, so anything left waiting shows on the Transfers page.
-            if (unrecorded.Count >= 500) { ledger?.Add(unrecorded); unrecorded.Clear(); }
+            var added = await queue.AddManyAsync([.. names.Select(name =>
+                new TransferRequest(Path.Combine(source, name), Path.Combine(destination, name), mode))], CancellationToken.None);
+            items.AddRange(added.Zip(names));
+            // Recorded before running, so anything left waiting shows on the Transfers page.
+            ledger?.Add(added.Select(item => item.Id));
         }
-        if (unrecorded.Count > 0) ledger?.Add(unrecorded);
         var ids = items.Select(entry => entry.Item.Id).ToHashSet();
         var done = 0;
         void OnChanged(TransferItem item)
@@ -202,6 +200,7 @@ internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock 
 
         var finished = 0;
         var conflicts = new List<string>();
+        var unstarted = new List<Guid>();
         var final = queue.Items.ToDictionary(i => i.Id);
         var untimed = TransferTimes.Apply(scope, items.Select(entry => final[entry.Item.Id]), times);
         if (untimed > 0) problems.Add($"{untimed} file(s) arrived, but the original \"last changed\" time could not be kept on {(untimed == 1 ? "it" : "them")}.");
@@ -214,11 +213,12 @@ internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock 
                 case TransferState.Conflict: conflicts.Add(name); break;
                 case TransferState.Queued or TransferState.Paused when stopped:
                     // Not finished before Stop: take it out of the queue so it does not linger.
-                    await queue.CancelAsync(item.Id, CancellationToken.None);
+                    unstarted.Add(item.Id);
                     break;
                 default: problems.Add($"{name}: {item.DisplayDetail() ?? item.State.ToString()}"); break;
             }
         }
+        await queue.CancelItemsAsync(unstarted, CancellationToken.None);
         // A moved folder goes away once nothing is left in it: remove only folders now completely empty,
         // deepest first. A folder still holding a file (a conflict, a problem, or Stop) stays.
         if (mode == OperationMode.Move)

@@ -109,7 +109,9 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
         var mine = ledger.Load();
         var busy = transfers.Gate.CurrentCount == 0;
         var items = (await new SqliteTransferQueueStore(paths).LoadAsync(token)).Where(item => mine.Contains(item.Id)).ToList();
-        ledger.Forget(items.Where(item => !Waiting.Contains(item.State)).Select(item => item.Id));
+        // The list was read before the queue, and an item is queued before it is listed, so a listed item
+        // the queue no longer has was finished and has left it.
+        ledger.Forget(mine.Except(items.Where(item => Waiting.Contains(item.State)).Select(item => item.Id)));
         // While a copy, move or backup runs, its Running items are in progress, not interrupted.
         return [.. items.Where(item => Waiting.Contains(item.State) && !(busy && item.State == TransferState.Running))
             .OrderBy(item => item.Ordinal).Select(Describe)];
@@ -159,7 +161,8 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
                 var queue = new TransferQueue(new SqliteTransferQueueStore(paths), new SqliteOperationJournal(paths), new LocalOperationFileSystem(scope));
                 await queue.LoadAsync(token);
                 var groupIds = group.Select(item => item.Id).ToHashSet();
-                var run = new List<Guid>();
+                var run = new HashSet<Guid>();
+                var cancel = new List<Guid>();
                 var refused = new HashSet<Guid>();
                 foreach (var item in queue.Items.Where(item => groupIds.Contains(item.Id)))
                 {
@@ -170,7 +173,7 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
                             case TransferAction.Remove when item.State is TransferState.Conflict or TransferState.Failed or TransferState.Paused or TransferState.Queued:
                             // Skip never runs the item: if the existing file vanished meanwhile, running it would copy after all.
                             case TransferAction.Skip when item.State == TransferState.Conflict:
-                                await queue.CancelAsync(item.Id, token);
+                                cancel.Add(item.Id);
                                 break;
                             case TransferAction.KeepBoth or TransferAction.Replace when item.State == TransferState.Conflict:
                                 await queue.ResolveConflictAsync(item.Id, action switch
@@ -191,6 +194,7 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
                     }
                     catch (InvalidOperationException) { refused.Add(item.Id); }
                 }
+                await queue.CancelItemsAsync(cancel, token);
                 if (run.Count > 0)
                 {
                     await queue.ResumeItemsAsync(run, token);

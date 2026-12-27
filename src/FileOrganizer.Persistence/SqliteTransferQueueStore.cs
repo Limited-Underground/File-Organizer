@@ -9,7 +9,8 @@ namespace FileOrganizer.Persistence;
 /// <summary>Durable transfer queue rows. Each save commits with FULL synchronization. The caller holds the profile lease.</summary>
 public sealed class SqliteTransferQueueStore(AppDataPaths paths) : ITransferQueueStore
 {
-    private const int MaximumItems = 100_000;
+    // A guard against a damaged file, not a limit on a transfer: one large backup can queue several hundred thousand files.
+    private const int MaximumItems = 1_000_000;
     private const int MaximumRecordBytes = 65_536;
     private static readonly SemaphoreSlim Writer = new(1, 1);
     private static readonly JsonSerializerOptions Format = new()
@@ -53,12 +54,63 @@ public sealed class SqliteTransferQueueStore(AppDataPaths paths) : ITransferQueu
             return items.AsReadOnly();
         }, token);
 
-    public async Task SaveAsync(TransferItem item, CancellationToken token)
+    public Task SaveAsync(TransferItem item, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(item);
-        Validate(item);
-        var payload = JsonSerializer.SerializeToUtf8Bytes(item, Format);
-        if (payload.Length > MaximumRecordBytes) throw new InvalidOperationException("Transfer queue record limit exceeded.");
+        return SaveManyAsync([item], token);
+    }
+
+    public Task SaveManyAsync(IReadOnlyList<TransferItem> items, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        var payloads = new byte[items.Count][];
+        for (var i = 0; i < payloads.Length; i++)
+        {
+            Validate(items[i]);
+            payloads[i] = JsonSerializer.SerializeToUtf8Bytes(items[i], Format);
+            if (payloads[i].Length > MaximumRecordBytes) throw new InvalidOperationException("Transfer queue record limit exceeded.");
+        }
+        return WriteAsync((connection, transaction) =>
+        {
+            using var upsert = InventorySchema.Command(connection, transaction, """
+                INSERT INTO TransferQueueItem(ItemId,Ordinal,Format,Payload,UpdatedUtc) VALUES($id,$ordinal,1,$payload,$utc)
+                ON CONFLICT(ItemId) DO UPDATE SET Payload=excluded.Payload, UpdatedUtc=excluded.UpdatedUtc
+                WHERE TransferQueueItem.Ordinal=excluded.Ordinal;
+                """);
+            var id = upsert.Parameters.Add("$id", SqliteType.Text);
+            var ordinal = upsert.Parameters.Add("$ordinal", SqliteType.Integer);
+            var payload = upsert.Parameters.Add("$payload", SqliteType.Blob);
+            upsert.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            for (var i = 0; i < payloads.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                id.Value = items[i].Id.ToString("N");
+                ordinal.Value = items[i].Ordinal;
+                payload.Value = payloads[i];
+                if (upsert.ExecuteNonQuery() != 1) throw new InvalidOperationException("Transfer item ordinal cannot change.");
+            }
+        }, token);
+    }
+
+    public Task RemoveAsync(IReadOnlyList<Guid> itemIds, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(itemIds);
+        return WriteAsync((connection, transaction) =>
+        {
+            using var delete = InventorySchema.Command(connection, transaction, "DELETE FROM TransferQueueItem WHERE ItemId=$id;");
+            var id = delete.Parameters.Add("$id", SqliteType.Text);
+            foreach (var itemId in itemIds)
+            {
+                token.ThrowIfCancellationRequested();
+                id.Value = itemId.ToString("N");
+                delete.ExecuteNonQuery();
+            }
+        }, token);
+    }
+
+    /// <summary>One writer at a time, one commit: all of the work is durable on return, or none of it.</summary>
+    private async Task WriteAsync(Action<SqliteConnection, SqliteTransaction> work, CancellationToken token)
+    {
         await Writer.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -68,16 +120,7 @@ public sealed class SqliteTransferQueueStore(AppDataPaths paths) : ITransferQueu
                 using var connection = Open(readOnly: false);
                 TransferQueueSchema.Ensure(connection, paths.DataDirectory, token);
                 using var transaction = connection.BeginTransaction(deferred: false);
-                using var upsert = InventorySchema.Command(connection, transaction, """
-                    INSERT INTO TransferQueueItem(ItemId,Ordinal,Format,Payload,UpdatedUtc) VALUES($id,$ordinal,1,$payload,$utc)
-                    ON CONFLICT(ItemId) DO UPDATE SET Payload=excluded.Payload, UpdatedUtc=excluded.UpdatedUtc
-                    WHERE TransferQueueItem.Ordinal=excluded.Ordinal;
-                    """);
-                upsert.Parameters.AddWithValue("$id", item.Id.ToString("N"));
-                upsert.Parameters.AddWithValue("$ordinal", item.Ordinal);
-                upsert.Parameters.Add("$payload", SqliteType.Blob).Value = payload;
-                upsert.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-                if (upsert.ExecuteNonQuery() != 1) throw new InvalidOperationException("Transfer item ordinal cannot change.");
+                work(connection, transaction);
                 token.ThrowIfCancellationRequested();
                 transaction.Commit();
             }, token).ConfigureAwait(false);

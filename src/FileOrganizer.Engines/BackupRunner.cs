@@ -93,9 +93,10 @@ public sealed class BackupRunner(TransferQueue queue, TimeProvider? clock = null
 
         if (planned.Count > 0)
             await queue.RunItemsAsync(planned.Select(p => p.Item.Id), token).ConfigureAwait(false);
+        var final = planned.Count > 0 ? queue.Items.ToDictionary(i => i.Id) : [];
         foreach (var (planItem, source, target, sourceWrite, replacing) in planned)
         {
-            var item = queue.Items.Single(i => i.Id == planItem.Id);
+            var item = final[planItem.Id];
             if (item.State != TransferState.Completed || item.Plan is not { } plan)
             {
                 results.Add(new(BackupFileStatus.Failed, source, target, 0, null, $"{item.State}: {item.DisplayDetail() ?? "no detail"}"));
