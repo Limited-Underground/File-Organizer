@@ -47,6 +47,26 @@ public sealed class TransferQueueScaleTests
     }
 
     [Fact]
+    public async Task OneUnusableFolderDoesNotStopABatchOfCancels()
+    {
+        using var t = await TransferQueueTests.Harness.StartAsync();
+        var outside = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(t.SourceRoot)!, "outside")).FullName;
+        TransferQueueTests.MakeJunction(t.Dest("link"), outside);
+        var destination = Path.Combine(t.Dest("link"), "a");
+        var bad = new TransferItem(Guid.NewGuid(), 0, new(Path.Combine(t.SourceRoot, "a"), destination, OperationMode.Copy), TransferState.Paused,
+            Guid.NewGuid(), new OperationPlan(Path.Combine(t.SourceRoot, "a"), destination, OperationMode.Copy, File1), destination, Attempts: 1);
+        await new SqliteTransferQueueStore(t.Paths).SaveAsync(bad, default);
+        await t.RestartAsync();
+        Assert.ThrowsAny<Exception>(() => t.Files.PartialKey(bad.OperationId!.Value, destination));
+        var good = await t.Queue.AddAsync(Copy(t, "good"));
+
+        await t.Queue.CancelItemsAsync([good.Id, bad.Id]);
+        Assert.Equal(TransferState.Cancelled, t.Item(good.Id).State);
+        Assert.Equal(TransferState.Cancelled, t.Item(bad.Id).State);
+        Assert.Equal("transfer.cancelled_partial_kept:" + t.Dest("link"), t.Item(bad.Id).Detail);
+    }
+
+    [Fact]
     public async Task ChangesDuringARunAreFollowed()
     {
         using var t = await TransferQueueTests.Harness.StartAsync();

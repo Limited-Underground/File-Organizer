@@ -551,7 +551,12 @@ public sealed class TransferQueue
     private string? CancelDetail(TransferItem item)
     {
         if (item.OperationId is not { } operation || item.FinalDestinationKey is not { } destination) return "transfer.cancelled";
-        return "transfer.cancelled_partial_kept:" + files.PartialKey(operation, destination);
+        try { return "transfer.cancelled_partial_kept:" + files.PartialKey(operation, destination); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // The folder is gone or now a link. Name the folder instead; one bad path must not stop a batch.
+            return "transfer.cancelled_partial_kept:" + (Path.GetDirectoryName(destination) ?? destination);
+        }
     }
 
     private static bool IsLocked(IOException ex) => (ex.HResult & 0xFFFF) is 32 or 33; // sharing or lock violation
