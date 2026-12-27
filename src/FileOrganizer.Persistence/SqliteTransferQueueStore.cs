@@ -7,8 +7,10 @@ using Microsoft.Data.Sqlite;
 namespace FileOrganizer.Persistence;
 
 /// <summary>Durable transfer queue rows. Each save commits with FULL synchronization. The caller holds the profile lease.</summary>
-public sealed class SqliteTransferQueueStore(AppDataPaths paths) : ITransferQueueStore
+public sealed class SqliteTransferQueueStore : ITransferQueueStore
 {
+    private readonly AppDataPaths paths;
+    private readonly ReusableConnection connections;
     // A guard against a damaged file, not a limit on a transfer: one large backup can queue several hundred thousand files.
     private const int MaximumItems = 1_000_000;
     private const int MaximumRecordBytes = 65_536;
@@ -20,6 +22,15 @@ public sealed class SqliteTransferQueueStore(AppDataPaths paths) : ITransferQueu
         RespectRequiredConstructorParameters = true,
         Converters = { new JsonStringEnumConverter() }
     };
+
+    public SqliteTransferQueueStore(AppDataPaths paths)
+    {
+        this.paths = paths;
+        connections = new ReusableConnection(Open);
+    }
+
+    /// <summary>Reuses one connection for saves until disposed. Each save still commits on its own, durably.</summary>
+    public IDisposable KeepOpen() => connections.Hold();
 
     public Task<IReadOnlyList<TransferItem>> LoadAsync(CancellationToken token) =>
         Task.Run<IReadOnlyList<TransferItem>>(() =>
@@ -117,12 +128,15 @@ public sealed class SqliteTransferQueueStore(AppDataPaths paths) : ITransferQueu
             await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
-                using var connection = Open(readOnly: false);
-                TransferQueueSchema.Ensure(connection, paths.DataDirectory, token);
-                using var transaction = connection.BeginTransaction(deferred: false);
-                work(connection, transaction);
-                token.ThrowIfCancellationRequested();
-                transaction.Commit();
+                connections.Use(readOnly: false, connection =>
+                {
+                    TransferQueueSchema.Ensure(connection, paths.DataDirectory, token);
+                    using var transaction = connection.BeginTransaction(deferred: false);
+                    work(connection, transaction);
+                    token.ThrowIfCancellationRequested();
+                    transaction.Commit();
+                    return true;
+                });
             }, token).ConfigureAwait(false);
         }
         finally { Writer.Release(); }

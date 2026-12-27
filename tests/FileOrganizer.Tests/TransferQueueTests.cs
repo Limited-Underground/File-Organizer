@@ -399,6 +399,7 @@ public sealed class TransferQueueTests
         private readonly ProfileLease lease;
         private readonly TimeProvider? clock;
         private readonly IReadOnlyList<TimeSpan>? retry;
+        private readonly List<IDisposable> open = [];
 
         private Harness(string root, string destinationRoot, AppDataPaths paths, ProfileLease lease, TimeProvider? clock, IReadOnlyList<TimeSpan>? retry)
         {
@@ -459,9 +460,18 @@ public sealed class TransferQueueTests
         private (LocalOperationFileSystem, TransferQueue) Build()
         {
             var files = new LocalOperationFileSystem(new LocalFileScope([SourceRoot, DestinationRoot]), Chunk);
-            return (files, new TransferQueue(new SqliteTransferQueueStore(Paths), new SqliteOperationJournal(Paths), files, clock, retry));
+            // As in the app, the database stays open while the queue is in use.
+            var store = new SqliteTransferQueueStore(Paths);
+            var journal = new SqliteOperationJournal(Paths);
+            open.Add(store.KeepOpen());
+            open.Add(journal.KeepOpen());
+            return (files, new TransferQueue(store, journal, files, clock, retry));
         }
 
-        public void Dispose() => lease.Dispose();
+        public void Dispose()
+        {
+            foreach (var connection in open) connection.Dispose();
+            lease.Dispose();
+        }
     }
 }

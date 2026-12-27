@@ -163,7 +163,8 @@ internal sealed class QueueFileTransferService(AppDataPaths paths, TransferLock 
                 problems.Add($"{relative}: the empty folder could not be made");
             }
         }
-        var queue = new TransferQueue(new SqliteTransferQueueStore(paths), new SqliteOperationJournal(paths), new LocalOperationFileSystem(scope));
+        using var open = new OpenTransferQueue(paths, scope);
+        var queue = open.Queue;
         // Queueing is never cut off half-way by the token: Stop is checked between batches, and the items
         // already queued are then taken out again below, like any other unstarted item.
         await queue.LoadAsync(CancellationToken.None);
