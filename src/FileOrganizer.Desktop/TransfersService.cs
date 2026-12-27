@@ -130,9 +130,16 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
         }
     }
 
-    public async Task<TransferActionResult> ActAsync(TransferAction action, IReadOnlyList<Guid> ids, IProgress<FileTransferProgress> progress, CancellationToken token)
+    public Task<TransferActionResult> ActAsync(TransferAction action, IReadOnlyList<Guid> ids, IProgress<FileTransferProgress> progress, CancellationToken token)
     {
+        // Before leaving the caller's thread, so a Pause pressed right after this is not lost.
         lock (gate) pauseRequested = false;
+        // Off the window's thread: closing the database can wait for the disk.
+        return Task.Run(() => ActCoreAsync(action, ids, progress, token), CancellationToken.None);
+    }
+
+    private async Task<TransferActionResult> ActCoreAsync(TransferAction action, IReadOnlyList<Guid> ids, IProgress<FileTransferProgress> progress, CancellationToken token)
+    {
         var mine = ledger.Load();
         var chosen = ids.Where(mine.Contains).ToHashSet();
         if (chosen.Count == 0) return new(0, 0, 0, 0, 0, false);
