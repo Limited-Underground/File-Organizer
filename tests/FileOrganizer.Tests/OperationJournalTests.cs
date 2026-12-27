@@ -13,7 +13,8 @@ public sealed class OperationJournalTests
         foreach (var sequence in Enumerable.Range(0, 9))
         foreach (var after in new[] { false, true })
         foreach (var fault in Enum.GetValues<Fault>())
-            yield return [sequence, after, fault];
+        foreach (var keptOpen in new[] { false, true })
+            yield return [sequence, after, fault, keptOpen];
     }
 
     public static IEnumerable<object[]> FileCases()
@@ -33,7 +34,7 @@ public sealed class OperationJournalTests
 
     [Theory]
     [MemberData(nameof(JournalCases))]
-    public async Task EveryJournalCommitCanBeInterruptedAndReopened(int sequence, bool after, Fault fault)
+    public async Task EveryJournalCommitCanBeInterruptedAndReopened(int sequence, bool after, Fault fault, bool keptOpen)
     {
         using var session = await Session.StartAsync();
         var fixture = session.Fixture;
@@ -50,14 +51,39 @@ public sealed class OperationJournalTests
         }
 
         var journal = new SqliteOperationJournal(session.Paths, entry => Inject(entry, false));
+        using var open = keptOpen ? journal.KeepOpen() : null;
         var runner = new OperationRunner(new AfterCommitJournal(journal, entry => Inject(entry, true)), fixture);
         await Assert.ThrowsAnyAsync<IOException>(() => runner.RunAsync(id, plan));
         Assert.True(triggered);
-        var recovered = await new OperationRunner(new SqliteOperationJournal(session.Paths), fixture).RunAsync(id, plan);
+        // With the database kept open, the same journal must recover too, not only a fresh one.
+        var recovered = await new OperationRunner(keptOpen ? journal : new SqliteOperationJournal(session.Paths), fixture).RunAsync(id, plan);
         var expected = sequence == 2 && !after ? OperationOutcome.NeedsAttention : OperationOutcome.Completed;
         Assert.Equal(expected, recovered);
         AssertSafe(fixture, plan, recovered);
         await AssertTranscript(session.Paths, id, expected);
+    }
+
+    [Fact]
+    public async Task AJournalKeptOpenSeesOtherWritersAndLetsGoOfTheDatabase()
+    {
+        using var session = await Session.StartAsync();
+        var plan = session.Fixture.Plan(OperationMode.Copy);
+        var entry = new OperationJournalEntry(0, OperationRecordKind.Plan, Plan: plan);
+        var journal = new SqliteOperationJournal(session.Paths);
+        var (mine, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var open = journal.KeepOpen();
+        await journal.AppendAsync(mine, entry, default);
+        await new SqliteOperationJournal(session.Paths).AppendAsync(other, entry, default);
+        Assert.Equal(entry, Assert.Single(await journal.ReadAsync(other, default)));
+        // Durable and visible to others while still open.
+        Assert.Equal(entry, Assert.Single(await new SqliteOperationJournal(session.Paths).ReadAsync(mine, default)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => journal.AppendAsync(mine, entry, default));
+        Assert.Single(await journal.ReadAsync(mine, default));
+
+        open.Dispose();
+        open.Dispose();
+        using (new FileStream(session.Paths.DatabasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        Assert.Single(await journal.ReadAsync(mine, default));
     }
 
     [Theory]

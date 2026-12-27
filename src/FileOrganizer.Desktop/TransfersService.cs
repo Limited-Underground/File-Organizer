@@ -158,7 +158,8 @@ internal sealed class QueueTransfersService(AppDataPaths paths, TransferLock tra
                     problems += group.Count();
                     continue;
                 }
-                var queue = new TransferQueue(new SqliteTransferQueueStore(paths), new SqliteOperationJournal(paths), new LocalOperationFileSystem(scope));
+                using var open = new OpenTransferQueue(paths, scope);
+                var queue = open.Queue;
                 await queue.LoadAsync(token);
                 var groupIds = group.Select(item => item.Id).ToHashSet();
                 var run = new HashSet<Guid>();

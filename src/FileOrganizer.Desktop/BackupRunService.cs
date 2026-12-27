@@ -54,7 +54,8 @@ internal sealed class QueueBackupRunService(AppDataPaths paths, IVolumeSource? v
         if (gate is not null) await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var queue = new TransferQueue(new SqliteTransferQueueStore(paths), new SqliteOperationJournal(paths), new LocalOperationFileSystem(scope));
+            using var open = new OpenTransferQueue(paths, scope);
+            var queue = open.Queue;
             await queue.LoadAsync(token).ConfigureAwait(false);
             var tracker = new Tracker(queue.Items.Select(item => item.Id), progress);
             queue.ItemChanged += tracker.OnItemChanged;

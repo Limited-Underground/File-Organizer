@@ -7,8 +7,11 @@ using Microsoft.Data.Sqlite;
 namespace FileOrganizer.Persistence;
 
 /// <summary>Durable, append-only operation records. The caller holds the profile lease throughout use.</summary>
-public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJournalEntry>? beforeCommit = null) : IOperationJournal
+public sealed class SqliteOperationJournal : IOperationJournal
 {
+    private readonly AppDataPaths paths;
+    private readonly Action<OperationJournalEntry>? beforeCommit;
+    private readonly ReusableConnection connections;
     private static readonly SemaphoreSlim Writer = new(1, 1);
     private const int MaximumRecords = 256;
     private const int MaximumRecordBytes = 65_536;
@@ -20,6 +23,16 @@ public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJ
         RespectRequiredConstructorParameters = true
     };
 
+    public SqliteOperationJournal(AppDataPaths paths, Action<OperationJournalEntry>? beforeCommit = null)
+    {
+        this.paths = paths;
+        this.beforeCommit = beforeCommit;
+        connections = new ReusableConnection(Open);
+    }
+
+    /// <summary>Reuses one connection until disposed. Each record still commits on its own, durably.</summary>
+    public IDisposable KeepOpen() => connections.Hold();
+
     public Task<IReadOnlyList<OperationJournalEntry>> ReadAsync(Guid id, CancellationToken token)
     {
         ValidateId(id);
@@ -27,12 +40,14 @@ public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJ
         {
             token.ThrowIfCancellationRequested();
             if (!File.Exists(paths.DatabasePath)) return Array.Empty<OperationJournalEntry>();
-            using var connection = Open(readOnly: true);
-            using var transaction = connection.BeginTransaction(deferred: true);
-            var version = Version(connection, transaction);
-            ValidateSchema(connection, transaction, version);
-            if (version < 6) return Array.Empty<OperationJournalEntry>();
-            return ReadRecords(connection, transaction, id, token).Entries;
+            return connections.Use<IReadOnlyList<OperationJournalEntry>>(readOnly: true, connection =>
+            {
+                using var transaction = connection.BeginTransaction(deferred: true);
+                var version = Version(connection, transaction);
+                ValidateSchema(connection, transaction, version);
+                if (version < 6) return Array.Empty<OperationJournalEntry>();
+                return ReadRecords(connection, transaction, id, token).Entries;
+            });
         }, token);
     }
 
@@ -54,16 +69,15 @@ public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJ
         {
             await Task.Run(() =>
             {
-                Append(id, entry, payload, token);
+                token.ThrowIfCancellationRequested();
+                connections.Use(readOnly: false, connection => Append(connection, id, entry, payload, token));
             }, token).ConfigureAwait(false);
         }
         finally { Writer.Release(); }
     }
 
-    private void Append(Guid id, OperationJournalEntry entry, byte[] payload, CancellationToken token)
+    private bool Append(SqliteConnection connection, Guid id, OperationJournalEntry entry, byte[] payload, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        using var connection = Open(readOnly: false);
         var version = Version(connection, null);
         ValidateSchema(connection, null, version);
         OperationJournalSchema.Ensure(connection, paths.DataDirectory, token);
@@ -82,6 +96,7 @@ public sealed class SqliteOperationJournal(AppDataPaths paths, Action<OperationJ
         beforeCommit?.Invoke(entry);
         token.ThrowIfCancellationRequested();
         transaction.Commit();
+        return true;
     }
 
     private static (IReadOnlyList<OperationJournalEntry> Entries, int Bytes) ReadRecords(
