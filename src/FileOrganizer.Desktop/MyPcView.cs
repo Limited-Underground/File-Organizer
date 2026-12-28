@@ -30,6 +30,7 @@ internal sealed class MyPcView : Grid, IDisposable
     private IReadOnlyList<PcDrive>? shownDrives;
     private PcDrive? shownSelection;
     private IReadOnlyList<StorageNote> shownNotes = [];
+    private string? shownInside;
     private bool disposed;
 
     public MyPcView(MyPcViewModel model)
@@ -101,7 +102,10 @@ internal sealed class MyPcView : Grid, IDisposable
         empty.IsVisible = open is null && model.Blocks.Count == 0;
         empty.Text = model.IsChecking ? "Looking at your drive…" : model.Drives.Count == 0 && model.HasStarted ? "No drives were found." : "Nothing to show yet.";
         RenderMap();
-        if (open is not null) RenderInside(open);
+        // The list is not rebuilt while counting goes on, so a click or the keyboard focus is never lost.
+        var wanted = open is null ? null : $"{model.Selected?.Root}{open.Key}{model.IsComplete}{model.CheckedAt:O}";
+        if (wanted is not null && wanted != shownInside) RenderInside(open!);
+        shownInside = wanted;
         if (!shownNotes.SequenceEqual(model.Notes) || notes.Children.Count == 0)
         {
             shownNotes = model.Notes;
@@ -187,8 +191,8 @@ internal sealed class MyPcView : Grid, IDisposable
 
     private void RenderMap()
     {
-        var wanted = model.Blocks.Select(block => block.Name).ToHashSet();
-        foreach (var gone in blockButtons.Keys.Where(name => !wanted.Contains(name)).ToArray())
+        var wanted = model.Blocks.Select(block => block.Key).ToHashSet();
+        foreach (var gone in blockButtons.Keys.Where(key => !wanted.Contains(key)).ToArray())
         {
             map.Children.Remove(blockButtons[gone]);
             blockButtons.Remove(gone);
@@ -196,20 +200,20 @@ internal sealed class MyPcView : Grid, IDisposable
         var folder = 0;
         foreach (var block in model.Blocks)
         {
-            if (!blockButtons.TryGetValue(block.Name, out var button))
+            if (!blockButtons.TryGetValue(block.Key, out var button))
             {
-                button = blockButtons[block.Name] = new Button
+                button = blockButtons[block.Key] = new Button
                 {
                     CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 9), ClipToBounds = true,
                     HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Left, VerticalContentAlignment = VerticalAlignment.Top,
                 };
-                var name = block.Name;
-                button.Click += (_, _) => { if (model.Blocks.Any(item => item.Name == name && item.Kind == BlockKind.Group)) model.Open(name); };
+                var (key, opens) = (block.Key, block.Kind == BlockKind.Group);
+                button.Click += (_, _) => { if (opens) model.Open(key); };
                 map.Children.Add(button);
             }
             var (background, text) = Colors(block, folder);
-            if (block.Group == StorageGroup.Folder) folder++;
+            if (block.Kind == BlockKind.Group && block.Group is null or StorageGroup.Folder) folder++;
             Palette.Flat(button, background, text);
             if (block.Kind == BlockKind.Free) { button.BorderThickness = new Thickness(1); button.BorderBrush = Palette.Grey; }
             // Free space and what was not counted have nothing inside, so they are not a stop for the keyboard.
@@ -236,6 +240,7 @@ internal sealed class MyPcView : Grid, IDisposable
     private void RenderInside(StorageBlock block)
     {
         inside.Children.Clear();
+        if (!model.IsComplete) inside.Children.Add(new TextBlock { Foreground = Palette.Soft, TextWrapping = TextWrapping.Wrap, Text = "Still counting. This list is brought up to date when the count is done." });
         var shown = block.Parts.Where(part => part.Bytes > 0).Take(FoldersShown).ToArray();
         var most = shown.Length == 0 ? 1 : shown[0].Bytes;
         foreach (var part in shown)

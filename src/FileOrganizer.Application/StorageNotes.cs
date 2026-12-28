@@ -84,7 +84,7 @@ public static class StorageNotes
             notes.Add(new(NoteLevel.Info, $"{size(online)} is only online", "OneDrive shows these files, but they are not stored on this PC. You need internet to open them."));
 
         if (notes.Count == 0 && snapshots.Any(snapshot => snapshot.Finished))
-            notes.Add(new(NoteLevel.Good, "Nothing stands out", "Your drives have room and your main folders are tidy."));
+            notes.Add(new(NoteLevel.Good, "Nothing stands out", "Your drives have room, and no piles of loose files were found."));
         return notes;
     }
 

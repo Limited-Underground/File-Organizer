@@ -24,7 +24,7 @@ public sealed class WindowsPcDriveSource : IPcDriveSource
                 var root = drive.RootDirectory.FullName;
                 var (kind, number) = Ask(root);
                 var health = DriveHealth.Unknown;
-                if (number is { } disk && (disks ??= Disks()).TryGetValue(disk, out var known))
+                if (number is { } disk && (disks ??= DisksInTime()).TryGetValue(disk, out var known))
                 {
                     health = known.Health;
                     if (known.Kind != DriveKind.Unknown) kind = known.Kind;
@@ -52,6 +52,13 @@ public sealed class WindowsPcDriveSource : IPcDriveSource
             ? answer[8] == 0 ? DriveKind.Ssd : DriveKind.Spinning
             : DriveKind.Unknown;
         return (kind, number);
+    }
+
+    /// <summary>The storage service can stall. The drives are shown without their health then.</summary>
+    private static Dictionary<uint, (DriveKind, DriveHealth)> DisksInTime()
+    {
+        var asked = Task.Run(Disks);
+        return asked.Wait(TimeSpan.FromSeconds(5)) ? asked.Result : [];
     }
 
     /// <summary>What Windows' own storage service says about each physical disk. Empty when it does not answer.</summary>
@@ -108,6 +115,9 @@ public sealed class WindowsUserFolderSource : IUserFolderSource
         ]);
     }
 
+    private const int RecallOnOpen = 0x40000;
+    private static readonly EnumerationOptions Everything = new() { IgnoreInaccessible = true, AttributesToSkip = 0 };
+
     internal static IReadOnlyList<UserFolder> Read(string profile, string? oneDrive, IEnumerable<(UserFolderKind Kind, string Path)> current)
     {
         var folders = new List<UserFolder>();
@@ -115,12 +125,14 @@ public sealed class WindowsUserFolderSource : IUserFolderSource
         {
             var places = new List<string> { path, Path.Combine(profile, kind.ToString()) };
             if (!string.IsNullOrEmpty(oneDrive)) places.Add(Path.Combine(oneDrive, kind.ToString()));
-            foreach (var place in places.Where(place => place.Length > 0).Select(Path.TrimEndingDirectorySeparator).Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (var place in places.Where(place => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(place)) is { Length: > 0 }).Select(Path.TrimEndingDirectorySeparator).Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 try
                 {
-                    var folder = new DirectoryInfo(place);
-                    if (!folder.Exists || folder.LinkTarget is not null) continue;
+                    // Found through its parent, because only a listing says that OneDrive has not fetched the
+                    // folder's own listing yet. Looking inside such a folder would make OneDrive go online.
+                    var folder = new DirectoryInfo(Path.GetDirectoryName(place)!).EnumerateDirectories(Path.GetFileName(place), Everything).FirstOrDefault();
+                    if (folder is null || ((int)folder.Attributes & RecallOnOpen) != 0 || folder.LinkTarget is not null) continue;
                     var loose = new Dictionary<LooseFileType, int>();
                     foreach (var file in folder.EnumerateFiles("*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System }))
                         if (LooseFiles.TypeOf(file.Name) is { } type) loose[type] = loose.GetValueOrDefault(type) + 1;

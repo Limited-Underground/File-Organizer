@@ -143,6 +143,15 @@ public sealed class MyPcTests
         Assert.Equal([@"C:\F3", @"C:\F2", @"C:\F1"], other.Parts.Select(part => part.Path));
     }
 
+    [Fact]
+    public void AFolderNamedLikeAGroupKeepsItsOwnBlock()
+    {
+        var blocks = StorageMap.Build(Drive(), Snapshot(true, [Part(StorageGroup.Programs, "Programs", 20 * Gb), Part(StorageGroup.Folder, "Programs", 10 * Gb),
+            Part(StorageGroup.Folder, "Other folders", 9 * Gb), Part(StorageGroup.Folder, "a", Gb), Part(StorageGroup.Folder, "b", Gb)]));
+        Assert.Equal(2, blocks.Count(block => block.Name == "Programs"));
+        Assert.Equal(blocks.Count, blocks.Select(block => block.Key).Distinct().Count());
+    }
+
     [Theory]
     [InlineData(700, 450)]
     [InlineData(300, 900)]
@@ -243,7 +252,7 @@ public sealed class MyPcTests
         await using var model = new MyPcViewModel(new Drives(Drive(), other), new NoFolders(), scanner);
         await model.CheckAsync().WaitAsync(Deadline);
         Assert.Equal("What fills drive C", model.MapTitle);
-        model.Open("Games");
+        model.Open(model.Blocks.Single(block => block.Name == "Games").Key);
         Assert.Equal("Games on drive C", model.MapTitle);
         await model.SelectAsync(other).WaitAsync(Deadline);
         Assert.Null(model.Inside);

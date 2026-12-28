@@ -50,7 +50,11 @@ public interface IUserFolderSource
 public enum BlockKind { Group, NotMeasured, Free }
 
 /// <summary>One block of the "what fills this drive" map.</summary>
-public sealed record StorageBlock(string Name, BlockKind Kind, StorageGroup? Group, long Bytes, IReadOnlyList<StoragePart> Parts);
+public sealed record StorageBlock(string Name, BlockKind Kind, StorageGroup? Group, long Bytes, IReadOnlyList<StoragePart> Parts)
+{
+    /// <summary>Tells blocks apart even when a folder has the same name as a group, such as C:\Programs.</summary>
+    public string Key => $"{Kind}/{Group}/{Name}";
+}
 
 /// <summary>Turns a snapshot into the few named blocks of the map. The blocks add up to the drive's size, give or take one percent.</summary>
 public static class StorageMap
@@ -87,7 +91,7 @@ public static class StorageMap
         var blocks = groups.Except(folders).Concat(own).ToList();
         if (rest.Count == 1) blocks.Add(rest[0]);
         else if (rest.Count > 1)
-            blocks.Add(new StorageBlock("Other folders", BlockKind.Group, StorageGroup.Folder, rest.Sum(block => block.Bytes),
+            blocks.Add(new StorageBlock("Other folders", BlockKind.Group, null, rest.Sum(block => block.Bytes),
                 rest.Select(block => new StoragePart(StorageGroup.Folder, "Other folders", block.Name,
                         Path.Combine(snapshot.Root, block.Group == StorageGroup.LooseFiles ? string.Empty : block.Name), block.Bytes, block.Parts.Sum(part => part.Files)))
                     .OrderByDescending(part => part.Bytes).ToArray()));

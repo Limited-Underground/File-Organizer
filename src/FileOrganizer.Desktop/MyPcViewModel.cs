@@ -36,8 +36,11 @@ internal sealed class MyPcViewModel(IPcDriveSource driveSource, IUserFolderSourc
     public bool HasStarted { get; private set; }
     public bool IsChecking => running.Count > 0;
 
+    /// <summary>The chosen drive has been looked through completely.</summary>
+    public bool IsComplete => Selected is not null && looks.TryGetValue(Selected.Root, out var look) && look.Snapshot is { Finished: true };
+
     /// <summary>The block whose biggest folders are shown instead of the map, or null.</summary>
-    public StorageBlock? Inside => OpenBlock is null ? null : Blocks.FirstOrDefault(block => block.Name == OpenBlock);
+    public StorageBlock? Inside => OpenBlock is null ? null : Blocks.FirstOrDefault(block => block.Key == OpenBlock);
 
     public string MapTitle => Selected is null ? "What fills this drive" : Inside is { } inside
         ? $"{inside.Name} on drive {Selected.Letter}" : $"What fills drive {Selected.Letter}";
@@ -153,7 +156,8 @@ internal sealed class MyPcViewModel(IPcDriveSource driveSource, IUserFolderSourc
         if (disposed) return;
         disposed = true;
         foreach (var look in looks.Values) look.Stop.Cancel();
-        try { await Task.WhenAll(running.ToArray()); }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
+        // A read that Windows never answers must not keep the app open. It only looks, so it can be left behind.
+        try { await Task.WhenAll(running.ToArray()).WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or TimeoutException) { }
     }
 }
