@@ -14,7 +14,7 @@ Write Pass, Fail or Blocked in the last column. For a Fail, add one line on what
 
 | # | Do | Expect | Result |
 |---|---|---|---|
-| 1 | Launch with the printed command. | The window opens, Overview reaches Ready. | |
+| 1 | Launch with the printed command. | The window opens on My PC and shows a card for each drive. No files are looked through in this test run. | |
 | 2 | Click Files. | Two panes, Left and Right, each with a path box, Go, Back, Forward, Up, Refresh, Cancel, sort choices and an empty list. Nothing is read yet. | |
 | 3 | Paste the Left path into the left path box, press Enter. | Only Left's own items show: folders first, then files, with type, size and UTC modified time. | |
 | 4 | Paste the Right path into the right box, click Go. | Right shows its three files and one folder. Left did not change. | |
@@ -33,7 +33,7 @@ Write Pass, Fail or Blocked in the last column. For a Fail, add one line on what
 | 17 | Open `Empty`, then `Large 5000`. While it loads, press Esc or Cancel, and use Right. Then open it fully. | Empty shows 0 entries. The window never freezes; Right works during the load; the full folder shows 5,000 entries. | |
 | 18 | Press F5 in Left. Shrink the window to its smallest, then use Tab to reach every control in both panes. | F5 reads the folder again with the same location. Everything is reachable by keyboard, focus is visible, nothing is cut off. | |
 | 19 | Click Inventory, then Files again. | Both panes are exactly as you left them. | |
-| 20 | Close the window. Start it again with the same command. | It closes cleanly. On restart it reaches Ready again (the Overview text says "Successful startup 2") and Files starts empty. | |
+| 20 | Close the window. Start it again with the same command. | It closes cleanly. On restart My PC shows the drives again and Files starts empty. | |
 
 ## Afterwards
 

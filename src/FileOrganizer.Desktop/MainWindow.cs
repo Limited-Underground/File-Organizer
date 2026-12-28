@@ -16,17 +16,25 @@ namespace FileOrganizer.Desktop;
 
 internal sealed class MainWindow : Window
 {
+    private const string MyPcPage = "My PC";
     private readonly IClassicDesktopStyleApplicationLifetime lifetime;
     private readonly LaunchOptions options;
     private readonly CancellationTokenSource closing = new();
     private readonly TextBlock status = new() { Text = "Starting local application services…", TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock pageTitle = new() { Text = "Overview", FontSize = 26, FontWeight = FontWeight.SemiBold };
-    private readonly TextBlock pageBody = new() { Text = "Your file-management workspace begins here.", TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock pageTitle = new() { Text = MyPcPage, FontSize = 26, FontWeight = FontWeight.SemiBold, IsVisible = false };
+    private readonly TextBlock pageBody = new() { TextWrapping = TextWrapping.Wrap, Foreground = Palette.Soft, IsVisible = false };
     private readonly ContentControl inventoryHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl filesHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl backupsHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl transfersHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl keptHost = new() { IsVisible = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly ContentControl myPcHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly Dictionary<string, Button> navigationButtons = [];
+    private readonly TextBlock checkedText = new() { Foreground = Palette.Soft, FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button checkAgain = Palette.Link("Check again");
+    private readonly StackPanel checkPanel;
+    private readonly MyPcViewModel? myPc;
+    private readonly MyPcView? myPcView;
     private readonly PaneViewModel leftPane;
     private readonly PaneViewModel rightPane;
     private readonly FilesView filesView;
@@ -81,48 +89,86 @@ internal sealed class MainWindow : Window
         filesView = new FilesView(leftPane, rightPane);
         filesHost.Content = filesView;
         Title = "File Organizer by Limited Underground";
-        Width = 1080; Height = 680; MinWidth = 960; MinHeight = 560;
-        Background = new SolidColorBrush(Color.Parse("#111827"));
-        Foreground = Brushes.WhiteSmoke;
-        var navigation = new StackPanel { Spacing = 12, Margin = new Thickness(24) };
-        navigation.Children.Add(new TextBlock { Text = "FILE ORGANIZER", FontWeight = FontWeight.Bold, FontSize = 16 });
-        navigation.Children.Add(new TextBlock { Text = "by Limited Underground", Foreground = Brushes.LightGray, FontSize = 12, Margin = new Thickness(0, 0, 0, 28) });
-        AddNavigation(navigation, "Overview", "Your file-management workspace begins here. This development shell initializes local storage and safely manages its background lifecycle.");
+        Width = 1240; Height = 800; MinWidth = 960; MinHeight = 600;
+        Background = Palette.Background;
+        Foreground = Palette.Ink;
+        var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        navigation.Children.Add(new TextBlock { Text = "File Organizer", FontWeight = FontWeight.Bold, FontSize = 17, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 24, 0) });
+        AddNavigation(navigation, MyPcPage, string.Empty);
         AddNavigation(navigation, "Files", "Browse local folders.");
         AddNavigation(navigation, "Transfers", "Copies and moves from the Files page that wait for a choice, failed or were paused. Select files, then choose what to do. Nothing is overwritten without a choice, and a replaced file is kept.");
         AddNavigation(navigation, "Backups", "Copy your folders to a backup folder or drive. Every copied file is checked against the original, and nothing at the backup is ever deleted.");
         // Inventory and Settings stay hidden until they do something useful (D-311).
         AddNavigation(navigation, "Kept copies", "When File Organizer moves a file or replaces a backup copy, it keeps the earlier file in a hidden .file-organizer-retained folder. Nothing is removed automatically. Put one back where it came from, or move the ones you no longer need to the Recycle Bin.");
-        var sidebar = new Border { Background = new SolidColorBrush(Color.Parse("#1F2937")), Child = navigation };
-        var main = new Grid { Margin = new Thickness(28), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto"), RowSpacing = 14 };
-        main.Children.Add(new TextBlock { Text = "V1 DEVELOPMENT FOUNDATION", Foreground = Brushes.LightSkyBlue, FontSize = 12 });
-        main.Children.Add(pageTitle); Grid.SetRow(pageTitle, 1);
-        main.Children.Add(pageBody); Grid.SetRow(pageBody, 2);
-        statusPanel = new Border { Background = new SolidColorBrush(Color.Parse("#1F2937")), Padding = new Thickness(20), CornerRadius = new CornerRadius(8), Child = status };
-        main.Children.Add(statusPanel); Grid.SetRow(statusPanel, 3);
-        main.Children.Add(inventoryHost); Grid.SetRow(inventoryHost, 4);
-        main.Children.Add(filesHost); Grid.SetRow(filesHost, 4);
-        main.Children.Add(backupsHost); Grid.SetRow(backupsHost, 4);
-        main.Children.Add(keptHost); Grid.SetRow(keptHost, 4);
-        main.Children.Add(transfersHost); Grid.SetRow(transfersHost, 4);
-        var footer = new TextBlock { Text = "Local first · Apache 2.0", Foreground = Brushes.LightGray, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        main.Children.Add(footer); Grid.SetRow(footer, 5);
-        var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("220,*") };
-        layout.Children.Add(sidebar); Grid.SetColumn(main, 1); layout.Children.Add(main);
+        checkPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { checkedText, checkAgain } };
+        Avalonia.Automation.AutomationProperties.SetName(checkAgain, "Check this PC again");
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(28, 0) };
+        top.Children.Add(navigation);
+        top.Children.Add(checkPanel); Grid.SetColumn(checkPanel, 1);
+        var header = new Border { Height = 58, BorderBrush = Palette.Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = top };
+        var main = new Grid { Margin = new Thickness(28, 18, 28, 22), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*") };
+        pageTitle.Margin = new Thickness(0, 0, 0, 6);
+        pageBody.Margin = new Thickness(0, 0, 0, 14);
+        main.Children.Add(pageTitle);
+        main.Children.Add(pageBody); Grid.SetRow(pageBody, 1);
+        // Shown only when starting takes a problem, or while the app closes.
+        statusPanel = new Border { Background = Palette.Panel, Padding = new Thickness(20), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 14), IsVisible = false, Child = status };
+        main.Children.Add(statusPanel); Grid.SetRow(statusPanel, 2);
+        foreach (var host in new[] { myPcHost, inventoryHost, filesHost, backupsHost, keptHost, transfersHost }) { main.Children.Add(host); Grid.SetRow(host, 3); }
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        layout.Children.Add(header); Grid.SetRow(main, 1); layout.Children.Add(main);
         Content = layout;
+        if (OperatingSystem.IsWindows())
+        {
+            // A run with its own data folder is a test: it must never look through the real files.
+            myPc = new MyPcViewModel(new WindowsPcDriveSource(), new WindowsUserFolderSource(), UsesRealProfile ? new WindowsStorageScanner() : null);
+            myPcView = new MyPcView(myPc);
+            myPcHost.Content = myPcView;
+            myPc.PropertyChanged += (_, _) => ShowChecked();
+            checkAgain.Click += async (_, _) => { if (!shutdownStarted) await myPc.CheckAsync(); };
+            // Looked at when the window is first seen, not while it is hidden at sign-in.
+            Opened += async (_, _) => { if (!shutdownStarted && !myPc.HasStarted) await myPc.CheckAsync(); };
+        }
+        ShowChecked();
+        MarkNavigation(MyPcPage);
         Opened += (_, _) => EnsureStarted();
         Closing += OnClosing;
     }
 
+    private void ShowChecked()
+    {
+        checkPanel.IsVisible = myPc is not null && pageTitle.Text == MyPcPage && !shutdownStarted;
+        checkedText.Text = myPc?.StatusText;
+        checkAgain.IsEnabled = myPc is { IsChecking: false };
+    }
+
+    private void MarkNavigation(string title)
+    {
+        foreach (var (name, button) in navigationButtons)
+        {
+            button.BorderBrush = name == title ? Palette.Yellow : Brushes.Transparent;
+            button.Resources["ButtonBorderBrushPointerOver"] = button.Resources["ButtonBorderBrushPressed"] = button.BorderBrush;
+            button.FontWeight = name == title ? FontWeight.SemiBold : FontWeight.Normal;
+        }
+    }
+
     private void AddNavigation(StackPanel panel, string title, string body)
     {
-        var button = new Button { Content = title, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 10) };
+        var button = Palette.Flat(new Button { Content = title, FontSize = 15, Height = 57, CornerRadius = new CornerRadius(0), Padding = new Thickness(12, 0), VerticalContentAlignment = VerticalAlignment.Center },
+            Brushes.Transparent, Palette.Ink, Palette.Panel);
+        button.BorderThickness = new Thickness(0, 0, 0, 3);
+        navigationButtons[title] = button;
         Avalonia.Automation.AutomationProperties.SetName(button, "Navigation " + title);
         button.Click += async (_, _) =>
         {
             if (shutdownStarted) return;
             pageTitle.Text = title;
             pageBody.Text = body;
+            var home = title == MyPcPage;
+            myPcHost.IsVisible = home;
+            pageTitle.IsVisible = !home;
+            MarkNavigation(title);
+            ShowChecked();
             var inventory = title == "Inventory";
             var files = title == "Files";
             var backupsPage = title == "Backups";
@@ -138,8 +184,8 @@ internal sealed class MainWindow : Window
                 leftPane.Cancel();
                 rightPane.Cancel();
             }
-            pageBody.IsVisible = !inventory && !files;
-            statusPanel.IsVisible = !inventory && !files && !backupsPage && !keptPage && !transfersPage;
+            pageBody.IsVisible = !home && !inventory && !files;
+            statusPanel.IsVisible = failed;
             if (transfersPage)
             {
                 await startup;
@@ -309,6 +355,7 @@ internal sealed class MainWindow : Window
         catch (Exception exception)
         {
             failed = true;
+            statusPanel.IsVisible = true;
             var code = exception is StoreInitializationException storeError ? storeError.ErrorCode : exception.GetType().Name;
             status.Text = $"Startup stopped safely ({code}). Retained application data was not reset. Close the window and inspect the local diagnostic event codes.";
             if (options.SmokeTest) Close();
@@ -320,6 +367,7 @@ internal sealed class MainWindow : Window
     internal void ReportFatalError(Exception exception)
     {
         failed = true;
+        statusPanel.IsVisible = true;
         status.Text = $"Application stopped safely ({exception.GetType().Name}).";
         // Straight to shutdown, never through the keep-running question: the window may be hidden.
         if (!shutdownStarted) _ = ShutdownAsync();
@@ -361,6 +409,9 @@ internal sealed class MainWindow : Window
         SyncSignIn();
         RemoveTrayIcon();
         var stopInstance = instance?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+        ShowChecked();
+        var stopMyPc = myPc?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+        myPcView?.Dispose();
         inventoryView?.Dispose();
         filesView.Dispose();
         backupsView?.Dispose();
@@ -377,14 +428,14 @@ internal sealed class MainWindow : Window
             transfersModel?.DisposeAsync().AsTask() ?? Task.CompletedTask,
             backups?.DisposeAsync().AsTask() ?? Task.CompletedTask);
         closing.Cancel();
-        inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = keptHost.IsVisible = transfersHost.IsVisible = pageBody.IsVisible = false;
+        myPcHost.IsVisible = pageTitle.IsVisible = inventoryHost.IsVisible = filesHost.IsVisible = backupsHost.IsVisible = keptHost.IsVisible = transfersHost.IsVisible = pageBody.IsVisible = false;
         statusPanel.IsVisible = true;
         status.Text = backupRunning
             ? "Stopping the backup after the current file, then closing…"
             : "Closing Files and stopping background services…";
         try
         {
-            await Task.WhenAll(stopPanes, stopBackups, stopInstance);
+            await Task.WhenAll(stopPanes, stopBackups, stopInstance, stopMyPc);
             await StopRuntimeAsync();
             if (options.SmokeTest && paths is not null)
             {
@@ -414,7 +465,7 @@ internal sealed class KeepRunningDialog : Window
         Title = "Keep backups running?";
         Width = 460; SizeToContent = SizeToContent.Height; CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = new SolidColorBrush(Color.Parse("#1F2937"));
+        Background = Palette.Panel;
         Foreground = Brushes.WhiteSmoke;
         var keep = new Button { Content = "Keep running in the background", IsDefault = true };
         var exit = new Button { Content = "Exit" };

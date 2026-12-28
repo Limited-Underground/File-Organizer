@@ -6,6 +6,7 @@ File Organizer is in development. There is no installer or release yet. This pag
 
 | Area | State |
 |---|---|
+| My PC page | The opening page. Shows each drive's size, free space, type and health, a map of what fills the chosen drive, and notes on what stands out. Read-only: it uses folder listings only, does not follow links and does not make OneDrive download anything. Test runs with their own data folder never look through real files. |
 | Backups page | Save, edit and delete backup jobs; **Run now** with progress and **Stop**; a plain report after each run. A missing backup folder, such as an unplugged drive, is reported as a problem rather than a crash. Closing the window stops a running backup after its current file. |
 | Backup engine | Copies through the verified transfer queue and checks each file by SHA-256. A changed file replaces the backup copy and the older copy is kept in `.file-organizer-retained`, or, per job, is left alone and listed. Files deleted from the source stay at the backup. Built-in key and credential filenames are skipped unless a job opts in, and each skipped file is listed. Links are not followed. Each run writes a summary and a file list to the backup's `Runs` folder. |
 | Files page | Two independent panes for browsing local folders: back, forward, up, sorting, multiple selection and keyboard shortcuts. Read-only. |
