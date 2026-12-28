@@ -129,7 +129,7 @@ internal sealed class RecycleDialog : Window
         Title = "Move to the Recycle Bin?";
         Width = 460; SizeToContent = SizeToContent.Height; CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = new SolidColorBrush(Color.Parse("#1F2937"));
+        Background = Palette.Panel;
         Foreground = Brushes.WhiteSmoke;
         var cancel = new Button { Content = "Cancel", IsDefault = true, IsCancel = true };
         var move = new Button { Content = "Move to Recycle Bin" };

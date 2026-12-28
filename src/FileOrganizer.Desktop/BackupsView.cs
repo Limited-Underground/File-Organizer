@@ -139,7 +139,7 @@ internal sealed class BackupsView : Grid, IDisposable
         report.Children.Add(problems);
         reportPanel = new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#1F2937")), Padding = new Thickness(14), CornerRadius = new CornerRadius(6),
+            Background = Palette.Panel, Padding = new Thickness(14), CornerRadius = new CornerRadius(6),
             Child = report, IsVisible = false,
         };
         runPanel.Children.Add(reportPanel);
